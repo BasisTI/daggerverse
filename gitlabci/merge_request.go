@@ -3,6 +3,7 @@ package gitlabci
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +23,9 @@ const (
 	QualityReportMarker   = "<!-- daggerverse:quality-report -->"
 )
 
+// maxNotePages limita a paginação em findNote contra respostas malformadas de proxy/servidor.
+const maxNotePages = 50
+
 // MergeRequestsForCommit lista os IIDs das merge requests associadas a um commit.
 //
 // GET /projects/:id/repository/commits/:sha/merge_requests
@@ -32,13 +36,13 @@ const (
 // nenhuma, devolve lista vazia, e aí não há onde comentar.
 func (c *Client) MergeRequestsForCommit(sha string) ([]int, error) {
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/repository/commits/%s/merge_requests",
-		c.BaseURL, url.PathEscape(c.ProjectID), url.PathEscape(sha))
+		c.baseURL(), url.PathEscape(c.ProjectID), url.PathEscape(sha))
 
 	var payload []struct {
 		IID   int    `json:"iid"`
 		State string `json:"state"`
 	}
-	if err := c.doJSON("GET", endpoint, &payload); err != nil {
+	if _, err := c.doRequest("GET", endpoint, "", nil, &payload); err != nil {
 		return nil, err
 	}
 
@@ -54,6 +58,10 @@ func (c *Client) MergeRequestsForCommit(sha string) ([]int, error) {
 // O corpo recebe o marker prefixado; é por ele que a nota anterior é reconhecida numa reexecução.
 // Sem isso, cada rerun do job deixaria mais um comentário na MR.
 func (c *Client) UpsertMergeRequestNote(iid int, marker, body string) error {
+	if strings.TrimSpace(marker) == "" {
+		return fmt.Errorf("marker não pode ser vazio")
+	}
+
 	body = marker + "\n" + body
 
 	noteID, err := c.findNote(iid, marker)
@@ -65,58 +73,76 @@ func (c *Client) UpsertMergeRequestNote(iid int, marker, body string) error {
 	params.Set("body", body)
 
 	method, endpoint := "POST", fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d/notes",
-		c.BaseURL, url.PathEscape(c.ProjectID), iid)
+		c.baseURL(), url.PathEscape(c.ProjectID), iid)
 	if noteID != 0 {
 		method, endpoint = "PUT", fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d/notes/%d",
-			c.BaseURL, url.PathEscape(c.ProjectID), iid, noteID)
+			c.baseURL(), url.PathEscape(c.ProjectID), iid, noteID)
 	}
 
-	return c.doJSON(method, endpoint+"?"+params.Encode(), nil)
+	_, err = c.doRequest(method, endpoint, "application/x-www-form-urlencoded", strings.NewReader(params.Encode()), nil)
+	return err
 }
 
 // findNote devolve o ID da nota marcada com marker, ou 0 se ainda não existe.
+// Percorre todas as páginas seguindo o cabeçalho X-Next-Page do GitLab, pois
+// system notes (pushes, labels, aprovações) compartilham a mesma listagem paginada.
 func (c *Client) findNote(iid int, marker string) (int, error) {
-	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d/notes?per_page=100",
-		c.BaseURL, url.PathEscape(c.ProjectID), iid)
+	page := "1"
+	for i := 0; i < maxNotePages && page != ""; i++ {
+		endpoint := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d/notes?per_page=100&page=%s",
+			c.baseURL(), url.PathEscape(c.ProjectID), iid, url.QueryEscape(page))
 
-	var notes []struct {
-		ID   int    `json:"id"`
-		Body string `json:"body"`
-	}
-	if err := c.doJSON("GET", endpoint, &notes); err != nil {
-		return 0, err
-	}
-
-	for _, n := range notes {
-		if strings.Contains(n.Body, marker) {
-			return n.ID, nil
+		var notes []struct {
+			ID   int    `json:"id"`
+			Body string `json:"body"`
 		}
+		header, err := c.doRequest("GET", endpoint, "", nil, &notes)
+		if err != nil {
+			return 0, err
+		}
+
+		for _, n := range notes {
+			if strings.Contains(n.Body, marker) {
+				return n.ID, nil
+			}
+		}
+
+		nextPage := strings.TrimSpace(header.Get("X-Next-Page"))
+		if nextPage == "" || nextPage == page {
+			break
+		}
+		page = nextPage
 	}
 	return 0, nil
 }
 
-// doJSON executa a requisição autenticada e, se out for não-nil, decodifica a resposta nele.
-func (c *Client) doJSON(method, endpoint string, out any) error {
-	req, err := http.NewRequest(method, endpoint, nil)
+// doRequest executa a requisição autenticada, opcionalmente com corpo e Content-Type,
+// decodificando a resposta JSON em out quando não-nil. Devolve os headers da resposta.
+func (c *Client) doRequest(method, endpoint, contentType string, body io.Reader, out any) (http.Header, error) {
+	req, err := http.NewRequest(method, endpoint, body)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("PRIVATE-TOKEN", c.Token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("send request: %w", err)
+		return nil, fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gitlab API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("gitlab API returned status %d%s", resp.StatusCode, readErrorSnippet(resp.Body))
 	}
 	if out == nil {
-		return nil
+		drainBody(resp.Body)
+		return resp.Header, nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+		return nil, fmt.Errorf("decode response: %w", err)
 	}
-	return nil
+	return resp.Header, nil
 }
