@@ -2,7 +2,10 @@
 // e dos labels OCI aplicados às imagens publicadas.
 package imageref
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // DefaultTag é usada quando nenhuma tag é informada, reproduzindo o
 // `imageReference("latest")` dos módulos npm/uv.
@@ -10,20 +13,21 @@ const DefaultTag = "latest"
 
 // Ref monta a referência completa da imagem: "<registry>/<group>/<image>:<tag>".
 //
-// Reproduz DockerBuildConfig.imageReference de npm/types.go e uv/types.go:
-// group e image são omitidos quando vazios, e tag vazia cai em DefaultTag.
+// Segmentos vazios são omitidos, barras extras nas fronteiras de cada segmento
+// são removidas e tag vazia cai em DefaultTag.
 func Ref(registry, group, image, tag string) string {
-	ref := registry
-	if group != "" {
-		ref = join(ref, group)
+	ref := strings.Trim(strings.TrimSpace(registry), "/")
+	if g := strings.Trim(strings.TrimSpace(group), "/"); g != "" {
+		ref = join(ref, g)
 	}
-	if image != "" {
-		ref = join(ref, image)
+	if img := strings.Trim(strings.TrimSpace(image), "/"); img != "" {
+		ref = join(ref, img)
 	}
-	if tag == "" {
-		tag = DefaultTag
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		t = DefaultTag
 	}
-	return ref + ":" + tag
+	return ref + ":" + t
 }
 
 func join(base, segment string) string {

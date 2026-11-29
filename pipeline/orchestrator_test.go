@@ -22,6 +22,12 @@ type fakeOps struct {
 	mounts []string
 	// built registra os nomes de módulos buildados, em ordem.
 	built []string
+	// taggedShaImages registra as imagens :sha- recebidas por TagWithVersion.
+	taggedShaImages string
+	// taggedVersion registra a versão CalVer recebida por TagWithVersion.
+	taggedVersion string
+	// tagWithVersionCalls conta quantas vezes TagWithVersion foi chamado.
+	tagWithVersionCalls int
 }
 
 func (f *fakeOps) ops() DaggerOps[string, string] {
@@ -40,14 +46,30 @@ func (f *fakeOps) ops() DaggerOps[string, string] {
 			}
 			return source + "/" + path
 		},
-		TagWithSha: func(context.Context, string, string, string, string) error { return nil },
+		TagWithVersion: func(_ context.Context, shaImages, version, _, _ string) (string, error) {
+			f.tagWithVersionCalls++
+			f.taggedShaImages = shaImages
+			f.taggedVersion = version
+			var out strings.Builder
+			for _, line := range strings.Split(strings.TrimSpace(shaImages), "\n") {
+				if line == "" {
+					continue
+				}
+				base := line
+				if idx := strings.LastIndex(line, ":"); idx > strings.LastIndex(line, "/") {
+					base = line[:idx]
+				}
+				out.WriteString(base + ":" + version + "\n")
+			}
+			return out.String(), nil
+		},
 	}
 }
 
 func (f *fakeOps) buildStrategy() BuildStrategy[string, string] {
-	return func(_ context.Context, source, module, _, _, _, _ string, _ string) (string, error) {
+	return func(_ context.Context, source, module, commitSha, _, _, _ string, _ string) (string, error) {
 		f.built = append(f.built, module+"@"+source)
-		return "registry/img/" + module, nil
+		return "registry/img/" + module + ":sha-" + commitSha, nil
 	}
 }
 
@@ -329,5 +351,65 @@ func TestTargetPathHelpers(t *testing.T) {
 	}
 	if got := (QualityTarget[string, string]{Path: "apps/a"}).EffectiveMountPath("a"); got != "apps/a" {
 		t.Errorf("QualityTarget.EffectiveMountPath default = %q", got)
+	}
+}
+
+func TestPublishAllTwoPhaseDoesNotTagCalVerOnPartialFailure(t *testing.T) {
+	f := &fakeOps{changed: []string{"frontend", "backend"}}
+	targets := map[string]BuildTarget[string, string]{
+		"frontend": {Build: f.buildStrategy()},
+		"backend": {
+			Build: func(context.Context, string, string, string, string, string, string, string) (string, error) {
+				return "", errors.New("compile error")
+			},
+		},
+	}
+
+	_, err := PublishAll(context.Background(), f.ops(), targets, "src", "develop", "abc123", "2026.11.29.1", "reg", "u", "p")
+	if err == nil {
+		t.Fatal("esperava erro quando backend falha")
+	}
+	if f.tagWithVersionCalls != 0 {
+		t.Errorf("TagWithVersion não deveria ser chamado após falha parcial, foi chamado %d vezes", f.tagWithVersionCalls)
+	}
+}
+
+func TestPublishAllTwoPhaseTagsAllInBlockOnSuccess(t *testing.T) {
+	f := &fakeOps{changed: []string{"frontend", "backend"}}
+	targets := map[string]BuildTarget[string, string]{
+		"frontend": {Build: f.buildStrategy()},
+		"backend":  {Build: f.buildStrategy()},
+	}
+
+	res, err := PublishAll(context.Background(), f.ops(), targets, "src", "develop", "abc123", "2026.11.29.1", "reg", "u", "p")
+	if err != nil {
+		t.Fatalf("PublishAll falhou: %v", err)
+	}
+	if f.tagWithVersionCalls != 1 {
+		t.Fatalf("esperava 1 chamada em bloco a TagWithVersion, obteve %d", f.tagWithVersionCalls)
+	}
+	if !strings.Contains(f.taggedShaImages, ":sha-abc123") {
+		t.Errorf("TagWithVersion deveria receber imagens :sha-abc123, recebeu %q", f.taggedShaImages)
+	}
+	wantPublished := "registry/img/frontend:2026.11.29.1\nregistry/img/backend:2026.11.29.1\n"
+	if res.Published != wantPublished {
+		t.Errorf("Published = %q, quer %q", res.Published, wantPublished)
+	}
+}
+
+func TestPublishAllFailsOnEmptyImageRef(t *testing.T) {
+	f := &fakeOps{changed: []string{"app"}}
+	targets := map[string]BuildTarget[string, string]{
+		"app": {
+			Build: func(context.Context, string, string, string, string, string, string, string) (string, error) {
+				return "", nil
+			},
+		},
+	}
+	if _, err := PublishAll(context.Background(), f.ops(), targets, "src", "develop", "abc123", "1.0.0", "reg", "u", "p"); err == nil {
+		t.Fatal("esperava erro quando Build devolve referência vazia")
+	}
+	if f.tagWithVersionCalls != 0 {
+		t.Errorf("TagWithVersion não deveria ser chamado para referência vazia")
 	}
 }

@@ -1,6 +1,9 @@
 package pipeline
 
-import "context"
+import (
+	"context"
+	"path"
+)
 
 // Version file constants
 
@@ -89,9 +92,9 @@ func (bt BuildTarget[D, S]) VersionFilePath(key string) string {
 	}
 	dir := bt.SourcePath(key)
 	if dir == "" || dir == RepoRoot {
-		return bt.VersionFile
+		return path.Clean(bt.VersionFile)
 	}
-	return dir + "/" + bt.VersionFile
+	return path.Join(dir, bt.VersionFile)
 }
 
 // QualityStrategy é a assinatura genérica de um check de qualidade.

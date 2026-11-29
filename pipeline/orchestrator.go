@@ -16,7 +16,7 @@ import (
 const triggerSeparator = "##trigger"
 
 func setStatus(client *gitlabci.Client, sha string, state gitlabci.State, name string) {
-	if client == nil {
+	if client == nil || strings.TrimSpace(sha) == "" {
 		return
 	}
 	if err := client.SetCommitStatus(sha, state, name, ""); err != nil {
@@ -159,6 +159,11 @@ func PublishAll[Dir any, Secret any](
 			setStatus(ops.GitLabClient, commitSha, gitlabci.StateFailed, statusName)
 			return PublishResult{}, fmt.Errorf("falha no build de %s: %w", targetName, err)
 		}
+		img = strings.TrimSpace(img)
+		if img == "" {
+			setStatus(ops.GitLabClient, commitSha, gitlabci.StateFailed, statusName)
+			return PublishResult{}, fmt.Errorf("build de %s não devolveu referência de imagem", targetName)
+		}
 		setStatus(ops.GitLabClient, commitSha, gitlabci.StateSuccess, statusName)
 		sb.WriteString(img + "\n")
 
@@ -171,10 +176,13 @@ func PublishAll[Dir any, Secret any](
 		}
 	}
 
-	published := sb.String()
-	if published != "" {
-		if err := ops.TagWithSha(ctx, published, commitSha, registryUser, registryPassword); err != nil {
-			return PublishResult{}, fmt.Errorf("falha ao adicionar tag SHA: %w", err)
+	shaImages := sb.String()
+	published := shaImages
+	if shaImages != "" && ops.TagWithVersion != nil {
+		var err error
+		published, err = ops.TagWithVersion(ctx, shaImages, version, registryUser, registryPassword)
+		if err != nil {
+			return PublishResult{}, fmt.Errorf("falha ao aplicar tag de versão %s em bloco: %w", version, err)
 		}
 	}
 
