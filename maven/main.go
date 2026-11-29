@@ -179,9 +179,10 @@ func (m *Maven) configureDockerPublish(
 		return PipelineStage{}, err
 	}
 	return PipelineStage{
-		DisplayName: "Docker Build and Push",
-		Goals:       []string{"jib:build"},
-		Options:     dockerOptions,
+		DisplayName:       "Docker Build and Push",
+		Goals:             []string{"jib:build"},
+		Options:           dockerOptions,
+		jibPasswordSecret: dockerConfig.PasswordSecret,
 	}, nil
 }
 
@@ -192,15 +193,16 @@ func (m *Maven) configureSonar(ctx context.Context, sonarConfig *SonarConfig, mo
 	if moduleSonarConfig.ProjectKey == "" {
 		moduleSonarConfig.ProjectKey = module
 	}
-	sonarOptions, err := m.buildSonarOptions(ctx, &moduleSonarConfig)
-	if err != nil {
-		return PipelineStage{}, err
-	}
-	return PipelineStage{
+	sonarOptions := m.buildSonarOptions(&moduleSonarConfig)
+	stage := PipelineStage{
 		DisplayName: "SonarQube Analysis",
 		Goals:       []string{m.sonarGoal()},
 		Options:     sonarOptions,
-	}, nil
+	}
+	if sonarConfig.TokenSecret != nil {
+		stage.secretEnv = map[string]*dagger.Secret{"SONAR_TOKEN": sonarConfig.TokenSecret}
+	}
+	return stage, nil
 }
 
 // sonarGoal invoca o scanner pelo groupId:artifactId, e não pelo prefixo `sonar:sonar`.
@@ -286,6 +288,7 @@ func (m *Maven) executeStages(
 			return nil, err
 		}
 		stageContainer = buildResultStage.Container
+		result.Container = stageContainer
 		result.Stdout = append(result.Stdout, buildResultStage.Stdout)
 		result.Stderr = append(result.Stderr, buildResultStage.Stderr)
 		result.ExecutedStages = append(result.ExecutedStages, stage.DisplayName)
@@ -301,8 +304,21 @@ func (m *Maven) executeStage(
 	moduleDir string,
 	stage PipelineStage,
 	stageContainer *dagger.Container) (*StageBuildResult, error) {
-	stageContainer = stageContainer.
-		WithExec(m.getFullMvnModuleCommand(stage.Options, stage.Goals))
+	for k, v := range stage.secretEnv {
+		stageContainer = stageContainer.WithSecretVariable(k, v)
+	}
+	cmd := m.getFullMvnModuleCommand(stage.Options, stage.Goals)
+	if stage.jibPasswordSecret != nil {
+		stageContainer = stageContainer.WithSecretVariable("JIB_TO_AUTH_PASSWORD", stage.jibPasswordSecret)
+		cmd = append([]string{"sh", "-c", `exec "$@" "-Djib.to.auth.password=$JIB_TO_AUTH_PASSWORD"`, "_"}, cmd...)
+	}
+	stageContainer = stageContainer.WithExec(cmd)
+	for k := range stage.secretEnv {
+		stageContainer = stageContainer.WithoutSecretVariable(k)
+	}
+	if stage.jibPasswordSecret != nil {
+		stageContainer = stageContainer.WithoutSecretVariable("JIB_TO_AUTH_PASSWORD")
+	}
 	stdout, err := stageContainer.Stdout(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get stdout: %w", err)
@@ -340,13 +356,6 @@ func (m *Maven) buildDockerOptions(
 	}
 	if config.Username != "" {
 		options = append(options, fmt.Sprintf("-Djib.to.auth.username=%s", config.Username))
-	}
-	if config.PasswordSecret != nil {
-		password, err := config.PasswordSecret.Plaintext(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("error getting registry password: %w", err)
-		}
-		options = append(options, fmt.Sprintf("-Djib.to.auth.password=%s", password))
 	}
 	created := time.Now().Format(time.RFC3339)
 	options = append(options, fmt.Sprintf("-Djib.container.labels=org.opencontainers.image.revision=%s,"+

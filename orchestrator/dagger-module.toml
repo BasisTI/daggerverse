@@ -1,0 +1,22 @@
+name = "orchestrator"
+engineVersion = "v1.0.0-beta.30"
+disableDefaultFunctionCaching = true
+
+[runtime]
+source = "go"
+
+[[dependencies]]
+name = "maven"
+source = "../maven"
+
+[[dependencies]]
+name = "npm"
+source = "../npm"
+
+[[dependencies]]
+name = "orchestrator-utils"
+source = "../orchestrator-utils"
+
+[[dependencies]]
+name = "uv"
+source = "../uv"

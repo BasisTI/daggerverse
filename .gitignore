@@ -1,8 +1,7 @@
 ######################
 # Dagger
 ######################
-**/internal/
-**/dagger.gen.go
+# No Dagger 1.0, dagger.gen.go e internal/ são versionados no Git (sem codegen em runtime).
 
 ######################
 # Node

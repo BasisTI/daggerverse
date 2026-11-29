@@ -9,9 +9,12 @@ import (
 	"dagger/orchestrator-utils/internal/dagger"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -70,7 +73,8 @@ func matchChangedProjects(files []string, projectPaths map[string]string) []stri
 			continue
 		}
 		for name, path := range projectPaths {
-			if path == RepoRoot || path == "" || strings.HasPrefix(file, path) {
+			p := strings.Trim(path, "/")
+			if path == RepoRoot || p == "" || file == p || strings.HasPrefix(file, p+"/") {
 				affected[name] = true
 			}
 		}
@@ -122,9 +126,99 @@ func (u *OrchestratorUtils) GetLastCommitSha(
 	return strings.TrimSpace(out), err
 }
 
+// TagWithVersion aplica a tag de versão (CalVer) em bloco paralelo sobre todas as
+// imagens publicadas na Fase 1 (com tag sha-{commitSha}) e devolve a lista de
+// referências com a nova tag (uma por linha, preservando a ordem).
+//
+// Aplicar todas as tags em paralelo reduz a janela de publicação para ~100-200ms
+// (operação server-side de manifesto, sem upload de layers), evitando implantações
+// parciais no ArgoCD Image Updater.
+// +cache="never"
+func (u *OrchestratorUtils) TagWithVersion(
+	ctx context.Context,
+	// Imagens publicadas na Fase 1 (uma por linha, formato: registry/path:sha-...[@sha256:...]).
+	shaImages string,
+	// Versão (tag) a aplicar em bloco (ex: "2026.11.29.1").
+	version string,
+	// Usuário para autenticação no registry.
+	registryUser string,
+	// Senha para autenticação no registry.
+	registryPass *dagger.Secret,
+) (string, error) {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return "", fmt.Errorf("version é obrigatório")
+	}
+
+	var refs []string
+	for _, line := range strings.Split(strings.TrimSpace(shaImages), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			refs = append(refs, line)
+		}
+	}
+	if len(refs) == 0 {
+		return "", nil
+	}
+
+	crane := dag.Container().From("gcr.io/go-containerregistry/crane:debug").
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+
+	seenRegistries := make(map[string]bool)
+	for _, imageRef := range refs {
+		registry := strings.SplitN(imageRef, "/", 2)[0]
+		if !seenRegistries[registry] {
+			seenRegistries[registry] = true
+			crane = craneLogin(crane, registry, registryUser, registryPass)
+		}
+	}
+
+	tagged := make([]string, len(refs))
+	errs := make([]error, len(refs))
+	var wg sync.WaitGroup
+	for i, imageRef := range refs {
+		wg.Add(1)
+		go func(idx int, ref string) {
+			defer wg.Done()
+			fmt.Printf("🏷️  Tagging %s as %s\n", ref, version)
+			if _, err := crane.WithExec([]string{"crane", "tag", ref, version}).Sync(ctx); err != nil {
+				errs[idx] = fmt.Errorf("failed to tag %s as %s: %w", ref, version, err)
+				return
+			}
+			tagged[idx] = replaceImageTag(ref, version)
+		}(i, imageRef)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return "", err
+		}
+	}
+
+	var out strings.Builder
+	for _, ref := range tagged {
+		out.WriteString(ref + "\n")
+	}
+	return out.String(), nil
+}
+
+// replaceImageTag substitui a tag (e eventual @sha256:digest) de uma ref OCI por newTag.
+func replaceImageTag(ref, newTag string) string {
+	noDigest := ref
+	if at := strings.Index(noDigest, "@"); at >= 0 {
+		noDigest = noDigest[:at]
+	}
+	if colon := strings.LastIndex(noDigest, ":"); colon > strings.LastIndex(noDigest, "/") {
+		noDigest = noDigest[:colon]
+	}
+	return noDigest + ":" + newTag
+}
+
 // TagWithSha adiciona uma tag sha-{commitSha} a cada imagem publicada.
 // publishedImages contém uma imagem por linha no formato retornado por Publish
 // (ex: registry/path:tag@sha256:...).
+// +cache="never"
 func (u *OrchestratorUtils) TagWithSha(
 	ctx context.Context,
 	// Imagens publicadas (uma por linha, formato: registry/path:tag@sha256:...)
@@ -144,22 +238,15 @@ func (u *OrchestratorUtils) TagWithSha(
 			continue
 		}
 
-		// Formato: registry/path:tag@sha256:digest
-		// Precisamos extrair registry/path (sem :tag) para montar a ref
-		// crane tag aceita a ref completa (com digest) e cria a nova tag
 		imageRef := line
-
-		// Extrair registry para auth: tudo antes do primeiro /
 		registry := strings.SplitN(imageRef, "/", 2)[0]
-
 		shaTag := "sha-" + commitSha
 
 		fmt.Printf("🏷️  Tagging %s as %s\n", imageRef, shaTag)
 
 		crane := dag.Container().From("gcr.io/go-containerregistry/crane:debug").
-			WithSecretVariable("REGISTRY_PASS", registryPass).
-			WithExec([]string{"sh", "-c",
-				fmt.Sprintf("crane auth login %s -u %s -p \"$REGISTRY_PASS\"", registry, registryUser)}).
+			WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+		crane = craneLogin(crane, registry, registryUser, registryPass).
 			WithExec([]string{"crane", "tag", imageRef, shaTag})
 
 		_, err := crane.Sync(ctx)
@@ -175,6 +262,7 @@ func (u *OrchestratorUtils) TagWithSha(
 //
 // projectImagesJson mapeia "caminho_imagem_no_registry" -> "path_no_repo".
 // Ex: {"licitacao/admin_backend":"admin_backend"}
+// +cache="never"
 func (u *OrchestratorUtils) CheckImages(
 	ctx context.Context,
 	// Diretório raiz do repositório Git.
@@ -194,6 +282,10 @@ func (u *OrchestratorUtils) CheckImages(
 	// +optional
 	buildBranch string,
 ) error {
+	if (registryUser != "") != (registryPass != nil) {
+		return fmt.Errorf("credencial de registry incompleta: informe registryUser e registryPass juntos")
+	}
+
 	projectImages, err := parseProjectImages(projectImagesJson)
 	if err != nil {
 		return err
@@ -201,10 +293,7 @@ func (u *OrchestratorUtils) CheckImages(
 
 	crane := dag.Container().From("gcr.io/go-containerregistry/crane:debug")
 	if registryUser != "" && registryPass != nil {
-		crane = crane.
-			WithSecretVariable("REGISTRY_PASS", registryPass).
-			WithExec([]string{"sh", "-c",
-				fmt.Sprintf("crane auth login %s -u %s -p \"$REGISTRY_PASS\"", registry, registryUser)})
+		crane = craneLogin(crane, registry, registryUser, registryPass)
 	}
 
 	var missing []string
@@ -214,11 +303,18 @@ func (u *OrchestratorUtils) CheckImages(
 		if err != nil {
 			return fmt.Errorf("failed to get last commit SHA for %v: %w", repoPaths, err)
 		}
+		if lastSha == "" {
+			return fmt.Errorf("nenhum commit encontrado para %v em %q — verifique se o target já foi commitado na branch ou se GIT_DEPTH é suficiente", repoPaths, buildBranch)
+		}
 
 		tag := fmt.Sprintf("%s/%s:sha-%s", registry, imagePath, lastSha)
 		fmt.Printf("🔎 Verificando existência: %s\n", tag)
 
-		if !waitForImage(ctx, crane, tag, waitTimeout) {
+		found, fatalErr := waitForImage(ctx, crane, tag, waitTimeout)
+		if fatalErr != nil {
+			return fmt.Errorf("erro ao consultar registry para %s: %w", tag, fatalErr)
+		}
+		if !found {
 			fmt.Printf("❌ Faltante: %s\n", tag)
 			missing = append(missing, imagePath)
 		}
@@ -239,8 +335,31 @@ func (u *OrchestratorUtils) CheckImages(
 // já produziu vermelho em MR cujo build terminou logo depois.
 const waitTimeout = 10 * time.Minute
 
-// waitForImage devolve true assim que a tag existir, ou false se o tempo acabar.
-func waitForImage(ctx context.Context, crane *dagger.Container, tag string, timeout time.Duration) bool {
+// isFatalRegistryError distingue erros definitivos (autenticação, permissão, DNS, TLS)
+// de "manifest/tag ainda não encontrada", evitando travar 10 min por imagem em erro de credencial.
+func isFatalRegistryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	var execErr *dagger.ExecError
+	if errors.As(err, &execErr) {
+		msg += " " + strings.ToLower(execErr.Stderr)
+	}
+	for _, marker := range []string{
+		"unauthorized", "denied", "401", "403",
+		"no such host", "x509:", "tls:", "connection refused",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitForImage devolve (true, nil) assim que a tag existir, (false, nil) se o tempo acabar,
+// ou (false, err) imediatamente em erros fatais de autenticação/rede/TLS.
+func waitForImage(ctx context.Context, crane *dagger.Container, tag string, timeout time.Duration) (bool, error) {
 	const interval = 20 * time.Second
 
 	deadline := time.Now().Add(timeout)
@@ -251,17 +370,20 @@ func waitForImage(ctx context.Context, crane *dagger.Container, tag string, time
 			WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano)).
 			WithExec([]string{"crane", "manifest", tag}).Sync(ctx)
 		if err == nil {
-			return true
+			return true, nil
+		}
+		if isFatalRegistryError(err) {
+			return false, err
 		}
 		if time.Now().Add(interval).After(deadline) {
-			return false
+			return false, nil
 		}
 		if attempt == 1 {
 			fmt.Printf("⏳ Ainda não publicada, aguardando até %s: %s\n", timeout, tag)
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, ctx.Err()
 		case <-time.After(interval):
 		}
 	}
@@ -297,6 +419,7 @@ func sortedKeys(m map[string][]string) []string {
 // commit de bump vira o head da MR e não roda job nenhum — a pipeline aparece
 // como `skipped`, o que não bloqueia o merge. É por isso que o check-images
 // também roda na pipeline de main, antes do promote.
+// +cache="never"
 func (u *OrchestratorUtils) CommitAndPush(
 	ctx context.Context,
 	// Diretório raiz do repositório Git com as alterações.
@@ -307,16 +430,24 @@ func (u *OrchestratorUtils) CommitAndPush(
 	message string,
 	// Branch de destino para o push.
 	branch string,
-	// URL do remote Git com credenciais (ex: https://token:xxx@gitlab.com/org/repo.git).
+	// URL limpa do remote Git sem credenciais (ex: https://gitlab.com/org/repo.git).
 	remoteUrl string,
+	// Token de autenticação Git para push.
+	// +optional
+	gitToken *dagger.Secret,
 ) error {
 	if len(files) == 0 {
 		fmt.Println("CommitAndPush: nenhum arquivo especificado, pulando")
 		return nil
 	}
+	if err := validateCleanRemoteURL(remoteUrl); err != nil {
+		return err
+	}
 
 	git := dag.Container().From("alpine/git").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+	git = gitWithAuth(git, gitToken).
 		WithDirectory("/src", source).
 		WithWorkdir("/src").
 		WithExec([]string{"git", "config", "--global", "--add", "safe.directory", "/src"}).
@@ -344,6 +475,7 @@ func (u *OrchestratorUtils) CommitAndPush(
 // Idempotente: se a tag já existe no remote (verificado via git ls-remote),
 // retorna sem erro sem sobrescrever. Não assume que a tag seja inexistente
 // localmente — usa -f ao criar para cobrir o caso de tag herdada do clone.
+// +cache="never"
 func (u *OrchestratorUtils) TagAndPush(
 	ctx context.Context,
 	// Diretório raiz do repositório Git (deve conter o commit alvo no histórico).
@@ -354,8 +486,11 @@ func (u *OrchestratorUtils) TagAndPush(
 	commitSha string,
 	// Mensagem da tag anotada (suporta múltiplas linhas).
 	message string,
-	// URL do remote Git com credenciais (ex: https://oauth2:TOKEN@gitlab.com/org/repo.git).
+	// URL limpa do remote Git sem credenciais (ex: https://gitlab.com/org/repo.git).
 	remoteUrl string,
+	// Token de autenticação Git para ls-remote e push.
+	// +optional
+	gitToken *dagger.Secret,
 ) error {
 	if tagName == "" {
 		return fmt.Errorf("tagName é obrigatório")
@@ -363,12 +498,16 @@ func (u *OrchestratorUtils) TagAndPush(
 	if commitSha == "" {
 		return fmt.Errorf("commitSha é obrigatório")
 	}
+	if err := validateCleanRemoteURL(remoteUrl); err != nil {
+		return err
+	}
 
 	// Verificação idempotente no remote. CACHE_BUSTER garante que runs futuras
 	// não reutilizem o resultado de um ls-remote antigo (Dagger cacheia execs).
-	checkOutput, err := dag.Container().From("alpine/git").
+	checkGit := dag.Container().From("alpine/git").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
-		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano)).
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+	checkOutput, err := gitWithAuth(checkGit, gitToken).
 		WithExec([]string{"git", "ls-remote", "--tags", remoteUrl, "refs/tags/" + tagName}).
 		Stdout(ctx)
 	if err != nil {
@@ -379,8 +518,10 @@ func (u *OrchestratorUtils) TagAndPush(
 		return nil
 	}
 
-	_, err = dag.Container().From("alpine/git").
+	pushGit := dag.Container().From("alpine/git").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+	_, err = gitWithAuth(pushGit, gitToken).
 		WithDirectory("/src", source).
 		WithWorkdir("/src").
 		WithExec([]string{"git", "config", "--global", "--add", "safe.directory", "/src"}).
@@ -408,7 +549,7 @@ const revisionPlaceholder = "${revision}"
 // substitui a property <revision> em vez do placeholder — reescrever o placeholder quebraria
 // o reactor, que depende dele para propagar a versão aos módulos.
 func bumpPomVersion(content, version string) (string, error) {
-	oldVersion, found, err := findPomElement(content, "project", "version")
+	oldVersion, startOff, endOff, found, err := findPomElement(content, "project", "version")
 	if err != nil {
 		return "", err
 	}
@@ -417,10 +558,10 @@ func bumpPomVersion(content, version string) (string, error) {
 	}
 
 	if strings.TrimSpace(oldVersion) != revisionPlaceholder {
-		return replacePomElement(content, "version", oldVersion, version)
+		return replacePomElementAt(content, "version", oldVersion, version, startOff, endOff)
 	}
 
-	oldRevision, found, err := findPomElement(content, "project", "properties", "revision")
+	oldRevision, revStart, revEnd, found, err := findPomElement(content, "project", "properties", "revision")
 	if err != nil {
 		return "", err
 	}
@@ -429,19 +570,21 @@ func bumpPomVersion(content, version string) (string, error) {
 			"pom.xml: <version>%s</version> requires a <revision> property under <properties>",
 			revisionPlaceholder)
 	}
-	return replacePomElement(content, "revision", oldRevision, version)
+	return replacePomElementAt(content, "revision", oldRevision, version, revStart, revEnd)
 }
 
-// findPomElement devolve o conteúdo textual do primeiro elemento cujo caminho completo
-// corresponde a path (ex: project/properties/revision).
-func findPomElement(content string, path ...string) (string, bool, error) {
+// findPomElement devolve o conteúdo textual e o intervalo de bytes [start, end]
+// do primeiro elemento cujo caminho completo corresponde a path (ex: project/properties/revision).
+// Guardar os offsets do decoder XML garante que <project><version> nunca colida com <parent><version>.
+func findPomElement(content string, path ...string) (string, int64, int64, bool, error) {
 	decoder := xml.NewDecoder(strings.NewReader(content))
 	var stack []string
 	for {
+		tokStart := decoder.InputOffset()
 		tok, err := decoder.Token()
 		if err != nil {
 			// EOF ou XML malformado: para o efeito do bump, o elemento simplesmente não está lá.
-			return "", false, nil
+			return "", 0, 0, false, nil
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -449,9 +592,9 @@ func findPomElement(content string, path ...string) (string, bool, error) {
 			if slices.Equal(stack, path) {
 				var value string
 				if err := decoder.DecodeElement(&value, &t); err != nil {
-					return "", false, fmt.Errorf("pom.xml: failed to decode <%s>: %w", t.Name.Local, err)
+					return "", 0, 0, false, fmt.Errorf("pom.xml: failed to decode <%s>: %w", t.Name.Local, err)
 				}
-				return value, true, nil
+				return value, tokStart, decoder.InputOffset(), true, nil
 			}
 		case xml.EndElement:
 			if len(stack) > 0 {
@@ -461,20 +604,25 @@ func findPomElement(content string, path ...string) (string, bool, error) {
 	}
 }
 
-// replacePomElement troca o conteúdo da primeira ocorrência de <tag>oldValue</tag> no texto
-// original, preservando indentação, comentários e o resto do arquivo intactos.
-func replacePomElement(content, tag, oldValue, newValue string) (string, error) {
+// replacePomElementAt troca <tag>oldValue</tag> estritamente dentro do trecho [start, end]
+// localizado pelo parser XML, preservando indentação, comentários e <parent><version> intactos.
+func replacePomElementAt(content, tag, oldValue, newValue string, start, end int64) (string, error) {
+	if start < 0 || end > int64(len(content)) || start > end {
+		return "", fmt.Errorf("pom.xml: invalid offset [%d:%d] for <%s>", start, end, tag)
+	}
+	segment := content[start:end]
 	target := "<" + tag + ">" + oldValue + "</" + tag + ">"
-	idx := strings.Index(content, target)
+	idx := strings.Index(segment, target)
 	if idx < 0 {
 		return "", fmt.Errorf("pom.xml: could not locate <%s>%s</%s> in source", tag, oldValue, tag)
 	}
+	absIdx := int(start) + idx
 	replacement := "<" + tag + ">" + newValue + "</" + tag + ">"
-	return content[:idx] + replacement + content[idx+len(target):], nil
+	return content[:absIdx] + replacement + content[absIdx+len(target):], nil
 }
 
-// bumpPackageJsonVersion substitui a versão num package.json usando encoding/json.
-// Preserva a formatação original substituindo apenas o valor do campo "version".
+// bumpPackageJsonVersion substitui a versão top-level num package.json usando encoding/json.
+// Preserva a formatação original substituindo apenas o valor do campo "version" de nível 1.
 func bumpPackageJsonVersion(content, version string) (string, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(content), &raw); err != nil {
@@ -491,23 +639,37 @@ func bumpPackageJsonVersion(content, version string) (string, error) {
 		return "", fmt.Errorf("package.json: invalid version value: %w", err)
 	}
 
-	// Substituir no conteúdo original para preservar formatação
-	oldQuoted := `"` + oldVersion + `"`
-	newQuoted := `"` + version + `"`
-
-	// Encontrar a posição exata: procurar "version" seguido do valor
-	versionKeyIdx := strings.Index(content, `"version"`)
-	if versionKeyIdx < 0 {
-		return "", fmt.Errorf("package.json: could not locate \"version\" key in source")
+	// Localiza a chave "version" exclusivamente no objeto raiz (profundidade 1)
+	// para não confundir com "scripts": { "version": "..." }.
+	dec := json.NewDecoder(strings.NewReader(content))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return "", fmt.Errorf("package.json: expected root object")
 	}
-	// Procurar o valor após a chave
-	afterKey := content[versionKeyIdx:]
-	valueIdx := strings.Index(afterKey, oldQuoted)
-	if valueIdx < 0 {
-		return "", fmt.Errorf("package.json: could not locate version value in source")
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return "", fmt.Errorf("package.json: %w", err)
+		}
+		key, _ := keyTok.(string)
+		valStart := dec.InputOffset()
+		var discard json.RawMessage
+		if err := dec.Decode(&discard); err != nil {
+			return "", fmt.Errorf("package.json: %w", err)
+		}
+		valEnd := dec.InputOffset()
+		if key == "version" {
+			segment := content[valStart:valEnd]
+			oldQuoted := `"` + oldVersion + `"`
+			idx := strings.Index(segment, oldQuoted)
+			if idx < 0 {
+				return "", fmt.Errorf("package.json: could not locate version value in source")
+			}
+			absIdx := int(valStart) + idx
+			return content[:absIdx] + `"` + version + `"` + content[absIdx+len(oldQuoted):], nil
+		}
 	}
-	absIdx := versionKeyIdx + valueIdx
-	return content[:absIdx] + newQuoted + content[absIdx+len(oldQuoted):], nil
+	return "", fmt.Errorf("package.json: could not locate top-level \"version\" key in source")
 }
 
 // pyProject representa a estrutura mínima de um pyproject.toml para extrair [project].version.
@@ -518,7 +680,7 @@ type pyProject struct {
 }
 
 // bumpPyprojectVersion substitui [project].version num pyproject.toml usando go-toml.
-// Preserva a formatação original localizando o valor exato no conteúdo.
+// Preserva a formatação original (incluindo aspas simples ou duplas) ancorando na chave `version`.
 func bumpPyprojectVersion(content, version string) (string, error) {
 	var cfg pyProject
 	if err := toml.Unmarshal([]byte(content), &cfg); err != nil {
@@ -530,22 +692,33 @@ func bumpPyprojectVersion(content, version string) (string, error) {
 		return "", fmt.Errorf("pyproject.toml: no [project].version found")
 	}
 
-	// Localizar 'version = "oldVersion"' após a seção [project]
 	projectIdx := strings.Index(content, "[project]")
 	if projectIdx < 0 {
 		return "", fmt.Errorf("pyproject.toml: [project] section not found")
 	}
 
 	afterProject := content[projectIdx:]
-	target := `"` + oldVersion + `"`
-	valueIdx := strings.Index(afterProject, target)
-	if valueIdx < 0 {
+	// Limita a busca à seção [project] (antes da próxima seção [xxx]).
+	sectionEnd := len(afterProject)
+	if nextSec := regexp.MustCompile(`(?m)^\[`).FindStringIndex(afterProject[len("[project]"):]); nextSec != nil {
+		sectionEnd = len("[project]") + nextSec[0]
+	}
+	section := afterProject[:sectionEnd]
+
+	re := regexp.MustCompile(`(?m)^(\s*version\s*=\s*)(["'])` + regexp.QuoteMeta(oldVersion) + `(["'])`)
+	loc := re.FindStringSubmatchIndex(section)
+	if loc == nil {
 		return "", fmt.Errorf("pyproject.toml: could not locate version value in [project] section")
 	}
-
-	absIdx := projectIdx + valueIdx
-	replacement := `"` + version + `"`
-	return content[:absIdx] + replacement + content[absIdx+len(target):], nil
+	// loc[4]:loc[5] é a aspa de abertura; loc[6]:loc[7] é a aspa de fechamento.
+	openQuote := section[loc[4]:loc[5]]
+	closeQuote := section[loc[6]:loc[7]]
+	if openQuote != closeQuote {
+		return "", fmt.Errorf("pyproject.toml: mismatched quotes around version value")
+	}
+	absStart := projectIdx + loc[4]
+	absEnd := projectIdx + loc[7]
+	return content[:absStart] + openQuote + version + closeQuote + content[absEnd:], nil
 }
 
 // bumpFileVersion substitui a versão no conteúdo do arquivo, baseado no tipo.
@@ -581,6 +754,7 @@ func bumpFileVersion(content, version, filename, versionType string) (string, er
 // VersionFileTypes deve ficar alinhado a VersionFiles. Um tipo vazio mantém a
 // inferência histórica pelo nome (pom.xml, package.json, pyproject.toml);
 // "plain" substitui o conteúdo inteiro pela versão.
+// +cache="never"
 func (u *OrchestratorUtils) BumpAndCommitVersions(
 	ctx context.Context,
 	// Diretório raiz do repositório Git.
@@ -595,8 +769,11 @@ func (u *OrchestratorUtils) BumpAndCommitVersions(
 	message string,
 	// Branch de destino para o push.
 	branch string,
-	// URL do remote Git com credenciais.
+	// URL limpa do remote Git sem credenciais (ex: https://gitlab.com/org/repo.git).
 	remoteUrl string,
+	// Token de autenticação Git para fetch e push.
+	// +optional
+	gitToken *dagger.Secret,
 ) error {
 	if len(versionFiles) == 0 {
 		return nil
@@ -604,8 +781,11 @@ func (u *OrchestratorUtils) BumpAndCommitVersions(
 	if len(versionFileTypes) != len(versionFiles) {
 		return fmt.Errorf("version file types must match version files: got %d types for %d files", len(versionFileTypes), len(versionFiles))
 	}
+	if err := validateCleanRemoteURL(remoteUrl); err != nil {
+		return err
+	}
 
-	return runBump(ctx, newDaggerBumpFetcher(source, branch, remoteUrl),
+	return runBump(ctx, newDaggerBumpFetcher(source, branch, remoteUrl, gitToken),
 		versionFiles, versionFileTypes, version, message, maxBumpAttempts)
 }
 
@@ -649,6 +829,7 @@ func (u *OrchestratorUtils) NewGitLabConfig(
 // Devolve as refs de destino que foram efetivamente copiadas, uma por linha. As imagens que já
 // estavam em produção ficam de fora: quem chama usa essa lista para relatar o que entrou nesta
 // promoção, e o total de imagens do projeto ele já conhece pela própria configuração.
+// +cache="never"
 func (u *OrchestratorUtils) Promote(
 	ctx context.Context,
 	// Diretório raiz do repositório Git.
@@ -682,14 +863,11 @@ func (u *OrchestratorUtils) Promote(
 		// Sem o cache buster o Dagger reaproveita o resultado de um `crane digest`
 		// anterior, e a comparação de digests abaixo decidiria com base no estado
 		// do registry de outra execução. Mesmo motivo do TagAndPush.
-		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano)).
-		WithSecretVariable("REGISTRY_PASS", registryPass).
-		WithExec([]string{"sh", "-c",
-			fmt.Sprintf("crane auth login %s -u %s -p \"$REGISTRY_PASS\"", srcRegistry, registryUser)})
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+	crane = craneLogin(crane, srcRegistry, registryUser, registryPass)
 
 	if dstRegistry != srcRegistry {
-		crane = crane.WithExec([]string{"sh", "-c",
-			fmt.Sprintf("crane auth login %s -u %s -p \"$REGISTRY_PASS\"", dstRegistry, registryUser)})
+		crane = craneLogin(crane, dstRegistry, registryUser, registryPass)
 	}
 
 	var promoted strings.Builder
@@ -698,6 +876,9 @@ func (u *OrchestratorUtils) Promote(
 		lastSha, err := u.GetLastCommitSha(ctx, source, repoPaths, buildBranch)
 		if err != nil {
 			return "", fmt.Errorf("failed to get last commit SHA for %v: %w", repoPaths, err)
+		}
+		if lastSha == "" {
+			return "", fmt.Errorf("nenhum commit encontrado para %v em %q — verifique se o target já foi commitado na branch ou se GIT_DEPTH é suficiente", repoPaths, buildBranch)
 		}
 
 		srcImageRef := fmt.Sprintf("%s/%s:sha-%s", srcRegistry, imagePath, lastSha)

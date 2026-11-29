@@ -89,14 +89,18 @@ func joinPath(base, sub string) string {
 	return base + "/" + sub
 }
 
+// +cache="never"
 func (u *Uv) FullBuild(
 	ctx context.Context,
 	// Git commit SHA for image labels
 	// +optional
 	commitSha string,
-	// Application version for image tag. When empty, falls back to pyproject.toml version.
+	// Application version for OCI labels (and image tag when imageTag is empty). When empty, falls back to pyproject.toml version.
 	// +optional
 	version string,
+	// Explicit tag used to publish the image (e.g. "sha-<commit>"). Defaults to version.
+	// +optional
+	imageTag string,
 	// +optional
 	sonarConfig *SonarConfig,
 	// +optional
@@ -114,16 +118,16 @@ func (u *Uv) FullBuild(
 	builder := u.BuildContainer()
 	buildDirectory := builder.Directory(u.Workdir())
 	buildResult.Artifacts = buildDirectory
-	path := fmt.Sprintf("%s/%s", WorkDir, u.RunSubdir)
+	runPath := joinPath(WorkDir, u.RunSubdir)
 	created := time.Now().Format(time.RFC3339)
 	appContainer := dag.Container().
 		From(u.RunImage).
 		WithLabel("org.opencontainers.image.version", version).
 		WithLabel("org.opencontainers.image.created", created).
 		WithDirectory(WorkDir, buildDirectory).
-		WithWorkdir(path).
+		WithWorkdir(runPath).
 		WithEnvVariable("PATH", "/app/.venv/bin:$PATH", dagger.ContainerWithEnvVariableOpts{Expand: true}).
-		WithEntrypoint([]string{"python", fmt.Sprintf("%s/%s", path, "main.py")})
+		WithEntrypoint([]string{"python", joinPath(runPath, "main.py")})
 	if commitSha != "" {
 		appContainer = appContainer.WithLabel("org.opencontainers.image.revision", commitSha)
 	}
@@ -135,7 +139,11 @@ func (u *Uv) FullBuild(
 	}
 
 	if dockerConfig != nil {
-		dockerConfig.Tag = version
+		tag := imageTag
+		if tag == "" {
+			tag = version
+		}
+		dockerConfig.Tag = tag
 		err := u.publishDockerImage(ctx, dockerConfig, appContainer, &buildResult)
 		if err != nil {
 			return &buildResult, err
@@ -180,16 +188,15 @@ func (u *Uv) runSonarAnalysis(ctx context.Context, sonarConfig *SonarConfig, bui
 	}
 	sonarContainer, err := u.createSonarContainer(ctx, sonarConfig, u.Source)
 	if err != nil {
-		fmt.Println("Failed to create sonar container")
-	} else {
-		stdout, err := sonarContainer.Stdout(ctx)
-		if err != nil {
-			return buildResult, err
-		}
-		buildResult.Stdout = append(buildResult.Stdout, stdout)
-		stderr, _ := sonarContainer.Stderr(ctx)
-		buildResult.Stderr = append(buildResult.Stderr, stderr)
+		return buildResult, fmt.Errorf("falha ao criar container do SonarQube: %w", err)
 	}
+	stdout, err := sonarContainer.Stdout(ctx)
+	if err != nil {
+		return buildResult, err
+	}
+	buildResult.Stdout = append(buildResult.Stdout, stdout)
+	stderr, _ := sonarContainer.Stderr(ctx)
+	buildResult.Stderr = append(buildResult.Stderr, stderr)
 	return buildResult, nil
 }
 
@@ -209,10 +216,17 @@ func (u *Uv) NewContainer() *dagger.Container {
 			WithEnvVariable("UV_COMPILE_BYTECODE", "1").
 			WithEnvVariable("UV_LINK_MODE", "copy").
 			WithEnvVariable("PYTHONUNBUFFERED", "1").
-			WithEnvVariable("UV_PYTHON_DOWNLOADS", "0").
+			WithEnvVariable("UV_PYTHON_DOWNLOADS", "0")
+		if u.UseCache {
+			// Montado ANTES dos `uv sync` para que o cache de downloads seja efetivamente utilizado.
+			buildContainer = buildContainer.WithMountedCache(DefaultUvCachePath, dag.CacheVolume(DefaultUvCacheName))
+		}
+		buildContainer = buildContainer.
 			WithFiles(u.Workdir(), []*dagger.File{moduleDir.File("uv.lock"), moduleDir.File("pyproject.toml")}).
 			WithExec([]string{"uv", "sync", "--frozen", "--no-install-project", "--no-dev"}).
-			WithDirectory(WorkDir, u.Source)
+			WithDirectory(WorkDir, u.Source, dagger.ContainerWithDirectoryOpts{
+				Exclude: []string{".venv", "**/.venv", ".git", "**/.git", "__pycache__", "**/__pycache__"},
+			})
 		for _, name := range u.Customizations {
 			fn, ok := buildCustomizations[name]
 			if ok {
@@ -220,17 +234,17 @@ func (u *Uv) NewContainer() *dagger.Container {
 			}
 		}
 		buildContainer = buildContainer.WithExec([]string{"uv", "sync", "--no-dev"})
-		if u.UseCache {
-			buildContainer = buildContainer.WithMountedCache(DefaultUvCachePath, dag.CacheVolume(DefaultUvCacheName))
-		}
 	}
 	return buildContainer
 }
 
 func (u Uv) createSonarContainer(
-	context context.Context,
+	ctx context.Context,
 	config *SonarConfig,
 	source *dagger.Directory) (*dagger.Container, error) {
+	if config == nil {
+		return nil, fmt.Errorf("sonar configuration is nil")
+	}
 	sonarContainer := dag.Container().
 		From(config.AnalysisImage).
 		WithDirectory(config.WorkDir, source, dagger.ContainerWithDirectoryOpts{Owner: "scanner-cli"}).
@@ -238,35 +252,40 @@ func (u Uv) createSonarContainer(
 		// ele acha o .git subindo a árvore, e é o que faz os caminhos do blame baterem com os do
 		// índice do git. Analisar direto o subdiretório recortado deixaria o projeto sem SCM.
 		WithWorkdir(joinPath(config.WorkDir, u.ModulePath))
+	if config.TokenSecret != nil {
+		sonarContainer = sonarContainer.WithSecretVariable("SONAR_TOKEN", config.TokenSecret)
+	}
 	if config.UseCache {
 		sonarContainer = sonarContainer.WithMountedCache(
 			"/opt/sonar-scanner/.sonar/cache",
 			dag.CacheVolume(config.CacheKey),
 			dagger.ContainerWithMountedCacheOpts{Owner: "scanner-cli"})
 	}
-	sonarCommand, err := u.buildSonarCommand(context, config)
+	sonarCommand, err := u.buildSonarCommand(config)
 	if err != nil {
 		return nil, err
 	}
 	return sonarContainer.WithExec(sonarCommand), nil
 }
 
-func GetPythonVersion(ctx context.Context, source *dagger.Directory) (*PyProject, error) {
-	pyproject := source.File("pyproject.toml")
-	if pyproject == nil {
-		pathname, _ := source.Name(ctx)
-		return nil, fmt.Errorf("pyproject.toml not found in  %s", pathname)
-	}
-	data, _ := pyproject.Contents(ctx)
+func parsePyProject(data string) (*PyProject, error) {
 	var cfg PyProject
 	if err := toml.Unmarshal([]byte(data), &cfg); err != nil {
-		panic(err)
+		return nil, fmt.Errorf("falha ao interpretar pyproject.toml: %w", err)
 	}
 	return &cfg, nil
 }
 
-func (u *Uv) buildSonarCommand(ctx context.Context, config *SonarConfig) ([]string, error) {
-	options, err := u.buildSonarOptions(ctx, config)
+func GetPythonVersion(ctx context.Context, source *dagger.Directory) (*PyProject, error) {
+	data, err := source.File("pyproject.toml").Contents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao ler pyproject.toml: %w", err)
+	}
+	return parsePyProject(data)
+}
+
+func (u *Uv) buildSonarCommand(config *SonarConfig) ([]string, error) {
+	options, err := u.buildSonarOptions(config)
 	if err != nil {
 		return nil, err
 	}
@@ -275,23 +294,15 @@ func (u *Uv) buildSonarCommand(ctx context.Context, config *SonarConfig) ([]stri
 }
 
 // buildSonarOptions converts the Sonar configuration into CLI arguments for the scanner.
-//
-// A montagem da lista fica em pipeline/sonarargs, compartilhada com os módulos
-// maven e npm; aqui ficam apenas as bordas específicas do módulo: config nil vira
-// erro (diferente de maven/npm, que devolvem (nil, nil)) e o token é lido do Secret.
-func (u *Uv) buildSonarOptions(ctx context.Context, config *SonarConfig) ([]string, error) {
+// O token entra exclusivamente via variável secreta `SONAR_TOKEN` no container.
+func (u *Uv) buildSonarOptions(config *SonarConfig) ([]string, error) {
 	if config == nil {
 		return nil, fmt.Errorf("sonar configuration is nil")
 	}
 
-	token, err := config.TokenSecret.Plaintext(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get sonar token: %w", err)
-	}
-
 	return sonarargs.BuildOptions(
 		config.Host,
-		token,
+		"",
 		config.ProjectKey,
 		config.WaitForQualityGate,
 		config.ExtraOptions,

@@ -20,7 +20,7 @@ There is no root `go.mod` and no `go.work`. Each directory is its own Go module:
 Two kinds of edge:
 
 - **By tag.** These are the `go.mod` requires. A library edit stays invisible to its consumers until the library is tagged and the consumer's `go.mod` is bumped. Each consumer pins its own version, so they differ: `maven`, `npm` and `uv` still pin `pipeline v0.9.1` while `orchestrator` pins `v0.12.0`. Bump only the consumers whose code uses the change.
-- **Local source.** These are the `dependencies` in `orchestrator/dagger.json`. A change in `maven`, `npm`, `uv` or `orchestrator-utils` reaches the orchestrator directly, through the generated client in `orchestrator/internal/dagger/`. Run `dagger develop` in `orchestrator/` to regenerate that client after changing a module's function signature.
+- **Local source.** These are the `dependencies` in `orchestrator/dagger-module.toml` (and `clients` in `dagger.toml`). A change in `maven`, `npm`, `uv` or `orchestrator-utils` reaches the orchestrator directly, through the generated client in `orchestrator/internal/dagger/`. Run `dagger generate -y` at the repository root to regenerate that client after changing a module's function signature, and commit the generated files.
 
 The modules share one repository-wide tag. Consumers pin it through `DAGGER_MODULE` in ci-templates as `github.com/BasisTI/daggerverse/orchestrator@X.Y.Z`. The `go.mod` files reference the library tags, such as `pipeline v0.12.0`.
 
