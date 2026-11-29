@@ -1,6 +1,8 @@
 package gitlabci
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -57,7 +59,12 @@ func TestReportPromotedImagesSemClienteOuCommit(t *testing.T) {
 	var nilClient *Client
 	nilClient.ReportPromotedImages("abc123", "reg/grupo/app:production-1", 0)
 
-	client := &Client{BaseURL: "http://invalido.local", Token: "x", ProjectID: "1"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("não deveria ter feito requisição HTTP: %s %s", r.Method, r.URL.String())
+	}))
+	defer srv.Close()
+
+	client := &Client{BaseURL: srv.URL, Token: "x", ProjectID: "1"}
 	client.ReportPromotedImages("", "reg/grupo/app:production-1", 0)
 	client.ReportPromotedImages("abc123", "", 0)
 }
