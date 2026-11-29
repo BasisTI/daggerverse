@@ -10,7 +10,10 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"path"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -213,16 +216,18 @@ type ResolvedTarget struct {
 // build (SourcePath): um target com SourcePath "." — workspace uv, reactor Maven —
 // ainda tem seu pyproject.toml/pom.xml dentro do próprio Path.
 func (rt ResolvedTarget) VersionFilePath() string {
-	if rt.VersionFile == "" {
+	vf := strings.TrimSpace(rt.VersionFile)
+	if vf == "" {
 		return ""
 	}
 	if rt.RootVersionFile {
-		return rt.VersionFile
+		return path.Clean(vf)
 	}
-	if rt.Path == RepoRoot || rt.Path == "" {
-		return rt.VersionFile
+	p := strings.TrimSpace(rt.Path)
+	if p == RepoRoot || p == "" {
+		return path.Clean(vf)
 	}
-	return rt.Path + "/" + rt.VersionFile
+	return path.Join(p, vf)
 }
 
 // Load faz o parse do TOML em modo estrito (campo desconhecido = erro) e valida
@@ -285,8 +290,8 @@ func (c *Config) HasCustomTargets() bool {
 // EffectivePath retorna o path de change detection do target (default: o nome).
 func (c *Config) EffectivePath(name string) string {
 	t := c.Targets[name]
-	if t.Path != "" {
-		return t.Path
+	if p := strings.TrimSpace(t.Path); p != "" {
+		return path.Clean(p)
 	}
 	return name
 }
@@ -295,8 +300,8 @@ func (c *Config) EffectivePath(name string) string {
 // Default: RepoRoot quando reactor = true, senão o Path efetivo.
 func (c *Config) EffectiveSourcePath(name string) string {
 	t := c.Targets[name]
-	if t.SourcePath != "" {
-		return t.SourcePath
+	if p := strings.TrimSpace(t.SourcePath); p != "" {
+		return path.Clean(p)
 	}
 	if t.Reactor {
 		return RepoRoot
@@ -306,7 +311,7 @@ func (c *Config) EffectiveSourcePath(name string) string {
 
 // EffectiveImage retorna o nome da imagem no registry (sem grupo, sem tag).
 func (c *Config) EffectiveImage(name string) string {
-	if img := c.Targets[name].Image; img != "" {
+	if img := strings.TrimSpace(c.Targets[name].Image); img != "" {
 		return img
 	}
 	return name
@@ -315,7 +320,7 @@ func (c *Config) EffectiveImage(name string) string {
 // EffectiveSonarProjectKey retorna a chave do projeto no SonarQube (default: o
 // nome do target). Só é significativa para targets com sonar = true.
 func (c *Config) EffectiveSonarProjectKey(name string) string {
-	if key := c.Targets[name].SonarProjectKey; key != "" {
+	if key := strings.TrimSpace(c.Targets[name].SonarProjectKey); key != "" {
 		return key
 	}
 	return name
@@ -354,8 +359,8 @@ func (c *Config) EffectiveQualityType(name string) TargetType {
 // coincidem, então o comportamento histórico não muda.
 func (c *Config) EffectiveVersionFile(name string) string {
 	t := c.Targets[name]
-	if t.VersionFile != "" {
-		return t.VersionFile
+	if vf := strings.TrimSpace(t.VersionFile); vf != "" {
+		return vf
 	}
 	switch c.EffectiveQualityType(name) {
 	case TypeMaven:
@@ -451,7 +456,7 @@ func (c *Config) Resolve(name string) (ResolvedTarget, error) {
 		VersionFile:        c.EffectiveVersionFile(name),
 		VersionType:        c.EffectiveVersionType(name),
 		RootVersionFile:    t.RootVersionFile,
-		ExtraTriggerPaths:  t.ExtraTriggerPaths,
+		ExtraTriggerPaths:  slices.Clone(t.ExtraTriggerPaths),
 		Sonar:              t.Sonar,
 		SonarProjectKey:    c.EffectiveSonarProjectKey(name),
 		MavenImage:         c.EffectiveMavenImage(name),
@@ -459,11 +464,11 @@ func (c *Config) Resolve(name string) (ResolvedTarget, error) {
 		SonarPluginVersion: c.EffectiveSonarPluginVersion(name),
 		Reactor:            t.Reactor,
 		Module:             t.Module,
-		ExtraOptions:       t.ExtraOptions,
+		ExtraOptions:       slices.Clone(t.ExtraOptions),
 		UvBuildImage:       c.EffectiveUvBuildImage(name),
 		UvRunImage:         c.EffectiveUvRunImage(name),
 		RunSubdir:          t.RunSubdir,
-		Customizations:     t.Customizations,
+		Customizations:     slices.Clone(t.Customizations),
 		NpmBuildImage:      c.EffectiveNpmBuildImage(name),
 		NpmRunImage:        c.EffectiveNpmRunImage(name),
 		Dockerfile:         c.EffectiveDockerfile(name),

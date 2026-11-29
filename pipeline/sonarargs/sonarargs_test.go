@@ -65,10 +65,15 @@ func TestBuildOptions(t *testing.T) {
 	}
 }
 
-// O token é sempre emitido, mesmo vazio — igual às três implementações originais.
-func TestBuildOptionsAlwaysEmitsToken(t *testing.T) {
-	got := BuildOptions("", "", "", false, nil)
-	if want := []string{"-Dsonar.token="}; !reflect.DeepEqual(got, want) {
+// Quando token é vazio (ou só espaços), -Dsonar.token é omitido para que o módulo
+// entregue o segredo exclusivamente via variável de ambiente SONAR_TOKEN.
+func TestBuildOptionsOmitsEmptyTokenAndTrimsWhitespace(t *testing.T) {
+	got := BuildOptions("  https://sonar  \n", "  \n", " proj \n", false, nil)
+	want := []string{
+		"-Dsonar.host.url=https://sonar",
+		"-Dsonar.projectKey=proj",
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("BuildOptions() = %v, quer %v", got, want)
 	}
 }

@@ -77,6 +77,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, "nome de target vazio")
 			continue
 		}
+		if strings.Contains(name, "##trigger") {
+			errs = append(errs, fmt.Sprintf("target %q: nome não pode conter o separador reservado \"##trigger\"", name))
+		}
 
 		switch {
 		case t.Type == "":
@@ -99,11 +102,18 @@ func (c *Config) Validate() error {
 			}
 		}
 
-		if t.Sonar && c.EffectiveQualityType(name) == TypeDockerfile {
-			errs = append(errs, fmt.Sprintf(
-				"target %q: sonar = true em type = \"dockerfile\" exige quality-type — "+
-					"o Dockerfile diz como a imagem é construída, não com que build system o código é "+
-					"analisado; declare quality-type = \"maven\" | \"npm\" | \"uv\"", name))
+		if t.Sonar && !validQualityTypes[c.EffectiveQualityType(name)] {
+			switch c.EffectiveQualityType(name) {
+			case TypeDockerfile:
+				errs = append(errs, fmt.Sprintf(
+					"target %q: sonar = true em type = \"dockerfile\" exige quality-type — "+
+						"o Dockerfile diz como a imagem é construída, não com que build system o código é "+
+						"analisado; declare quality-type = \"maven\" | \"npm\" | \"uv\"", name))
+			default:
+				errs = append(errs, fmt.Sprintf(
+					"target %q: sonar = true em type = %q exige quality-type = \"maven\" | \"npm\" | \"uv\"",
+					name, t.Type))
+			}
 		}
 
 		if strings.TrimSpace(t.SonarProjectKey) != "" && !t.Sonar {
