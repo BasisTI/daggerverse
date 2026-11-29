@@ -75,14 +75,14 @@ func currentFileVersion(content, filename, versionType string) (string, bool) {
 	}
 	switch filename {
 	case "pom.xml":
-		v, found, err := findPomElement(content, "project", "version")
+		v, _, _, found, err := findPomElement(content, "project", "version")
 		if err != nil || !found {
 			return "", false
 		}
 		if strings.TrimSpace(v) != revisionPlaceholder {
 			return strings.TrimSpace(v), true
 		}
-		r, found, err := findPomElement(content, "project", "properties", "revision")
+		r, _, _, found, err := findPomElement(content, "project", "properties", "revision")
 		if err != nil || !found {
 			return "", false
 		}
@@ -264,11 +264,12 @@ type daggerBumpAttempt struct {
 // newDaggerBumpFetcher monta o fetcher real: a cada chamada, um container novo com
 // CACHE_BUSTER (o Dagger cacheia execs; sem ele o fetch seria reaproveitado), fetch da branch e
 // checkout do FETCH_HEAD sobre o repositório da pipeline.
-func newDaggerBumpFetcher(source *dagger.Directory, branch, remoteUrl string) bumpFetcher {
+func newDaggerBumpFetcher(source *dagger.Directory, branch, remoteUrl string, gitToken *dagger.Secret) bumpFetcher {
 	return func(ctx context.Context) (bumpAttempt, error) {
 		git := dag.Container().From("alpine/git").
 			WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
-			WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano)).
+			WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
+		git = gitWithAuth(git, gitToken).
 			WithDirectory("/src", source).
 			WithWorkdir("/src").
 			WithExec([]string{"git", "config", "--global", "--add", "safe.directory", "/src"}).

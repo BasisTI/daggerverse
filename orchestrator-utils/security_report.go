@@ -250,8 +250,9 @@ th{background:#f6f8fa}
 	} else {
 		b.WriteString(`<p class="ok">Todos os targets passaram.</p>` + "\n")
 	}
+	reportSeverities := []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "OTHER"}
 	b.WriteString("<table><thead><tr><th>Target</th><th>Módulo</th><th>Dependências</th><th>Vulneráveis</th>")
-	for _, sev := range severities {
+	for _, sev := range reportSeverities {
 		b.WriteString("<th>" + sev + "</th>")
 	}
 	b.WriteString("<th>Status</th><th>Relatório</th></tr></thead><tbody>\n")
@@ -269,7 +270,7 @@ th{background:#f6f8fa}
 		rowTargets[r.Target] = true
 		b.WriteString("<tr><td>" + html.EscapeString(r.Target) + "</td><td>" + html.EscapeString(r.Module) + "</td>")
 		b.WriteString(cell(r.Dependencies, "") + cell(r.VulnerableDependencies, ""))
-		for _, sev := range severities {
+		for _, sev := range reportSeverities {
 			b.WriteString(cell(r.Vulnerabilities[sev], sev))
 		}
 		b.WriteString(statusCell(status[r.Target]))
@@ -282,7 +283,7 @@ th{background:#f6f8fa}
 			continue
 		}
 		fmt.Fprintf(&b, `<tr><td>%s</td><td colspan="%d" class="zero">sem relatório</td>%s<td></td></tr>`+"\n",
-			html.EscapeString(t.Name), 2+len(severities)+1, statusCell(t))
+			html.EscapeString(t.Name), 2+len(reportSeverities)+1, statusCell(t))
 	}
 	b.WriteString("</tbody></table>\n")
 	if len(s.Skipped) > 0 {

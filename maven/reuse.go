@@ -172,31 +172,34 @@ func (m *Maven) AnalyzeFromReports(ctx context.Context,
 	modulePath string,
 ) (*ModuleBuildResult, error) {
 	// Nenhum teste roda aqui: o daemon do Testcontainers custaria um dind sem ninguém para usá-lo.
-	m.UseDocker = false
+	// Usamos uma cópia rasa para não mutar o receiver nem herdar um baseContainer com dind já montado.
+	noDocker := *m
+	noDocker.UseDocker = false
+	noDocker.baseContainer = nil
 
 	moduleDir := module
-	rootMounted := m.ReactorMode
-	if !m.ReactorMode && modulePath != "" {
+	rootMounted := noDocker.ReactorMode
+	if !noDocker.ReactorMode && modulePath != "" {
 		moduleDir = modulePath
 		rootMounted = true
 	}
 
 	var stages []PipelineStage
-	if m.ReactorMode {
+	if noDocker.ReactorMode {
 		stages = append(stages, PipelineStage{
 			DisplayName: "Resolve sibling modules",
 			Goals:       []string{"install"},
 			Options:     reusePrepOptions(module),
 		})
 	}
-	sonarStage, err := m.configureSonar(ctx, sonarConfig, module)
+	sonarStage, err := noDocker.configureSonar(ctx, sonarConfig, module)
 	if err != nil {
 		return nil, err
 	}
-	if m.ReactorMode {
+	if noDocker.ReactorMode {
 		sonarStage.Options = append(sonarReactorOptions(module, ""), sonarStage.Options...)
 	}
 	stages = append(stages, sonarStage)
 
-	return m.executeStages(ctx, source, module, moduleDir, rootMounted, reports, stages, nil, "")
+	return noDocker.executeStages(ctx, source, module, moduleDir, rootMounted, reports, stages, nil, "")
 }

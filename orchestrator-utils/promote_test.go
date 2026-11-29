@@ -116,32 +116,43 @@ func TestPromoteAuthenticatesVersionLabelRead(t *testing.T) {
 	}
 }
 
-// TestPrivateImagesPullWithRegistryAuth varre o módulo: todo `From` cuja imagem
-// não é um literal vem de um registry do projeto, portanto privado, e precisa
-// de credencial. As imagens públicas (alpine/git, crane) são literais.
+// TestPrivateImagesPullWithRegistryAuth varre todos os arquivos .go do módulo:
+// todo `From` cuja imagem não é um literal vem de um registry do projeto,
+// portanto privado, e precisa de credencial. As imagens públicas (alpine/git, crane) são literais.
 func TestPrivateImagesPullWithRegistryAuth(t *testing.T) {
-	source, err := os.ReadFile("main.go")
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("read main.go: %v", err)
+		t.Fatalf("readdir: %v", err)
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "main.go", source, 0)
-	if err != nil {
-		t.Fatalf("parse main.go: %v", err)
-	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "dagger.gen.go" {
+			continue
+		}
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		file, err := parser.ParseFile(fset, name, source, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
 
-	ast.Inspect(file, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok || !isMethod(call, "From") || len(call.Args) != 1 {
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || !isMethod(call, "From") || len(call.Args) != 1 {
+				return true
+			}
+			if _, literal := call.Args[0].(*ast.BasicLit); literal {
+				return true
+			}
+			if !chainHas(call.Fun.(*ast.SelectorExpr).X, "WithRegistryAuth") {
+				t.Errorf("%s: From(%s) sem WithRegistryAuth antes", name, exprString(call.Args[0]))
+			}
 			return true
-		}
-		if _, literal := call.Args[0].(*ast.BasicLit); literal {
-			return true
-		}
-		if !chainHas(call.Fun.(*ast.SelectorExpr).X, "WithRegistryAuth") {
-			t.Errorf("From(%s) sem WithRegistryAuth antes", exprString(call.Args[0]))
-		}
-		return true
-	})
+		})
+	}
 }
 
 // registryAuthBeforeFrom devolve a chamada WithRegistryAuth da cadeia que

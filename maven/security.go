@@ -4,6 +4,7 @@ import (
 	"context"
 	"dagger/maven/internal/dagger"
 	"fmt"
+	"time"
 )
 
 // DependencyCheckReportGlob casa os relatórios do OWASP Dependency-Check em qualquer módulo
@@ -155,6 +156,7 @@ func (m *Maven) UpdateSecurityData(ctx context.Context,
 		data = dag.Directory()
 	}
 	ctr := m.NewBaseContainer().
+		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano)).
 		WithSecretVariable("NVD_API_KEY", nvdApiKey).
 		WithDirectory(SecurityDataPath, data).
 		WithWorkdir("/tmp/odc-update").

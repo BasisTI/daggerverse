@@ -280,7 +280,7 @@ func TestEngineRegistryAuth(t *testing.T) {
 			}
 
 			// Sem credencial: o registro recusa, como o Nexus no job 24760.
-			_, err = newNpm("", nil).FullBuild(ctx, "", "", nil, nil, nil)
+			_, err = newNpm("", nil).FullBuild(ctx, "", "", "", nil, nil, nil)
 			var execErr *dagger.ExecError
 			if !errors.As(err, &execErr) || !strings.Contains(execErr.Stderr, "E401") {
 				t.Fatalf("sem credencial o npm ci devia falhar com E401; erro: %v", err)
@@ -300,7 +300,7 @@ func TestEngineRegistryAuth(t *testing.T) {
 				t.Fatalf("versão no package.json: %v", err)
 			}
 			n.NodeContainer = bind(n.NewContainer()).WithMountedCache(npmCacheDir, cache)
-			result, err := n.FullBuild(ctx, "abc123", "", nil, nil, nil)
+			result, err := n.FullBuild(ctx, "abc123", "", "", nil, nil, nil)
 
 			inspect := dag.Container().From(inspectImage)
 			cacheFiles, cerr := inspect.WithMountedCache("/c", cache).

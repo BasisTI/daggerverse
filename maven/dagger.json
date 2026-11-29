@@ -1,8 +1,0 @@
-{
-  "name": "maven",
-  "engineVersion": "v0.21.7",
-  "sdk": {
-    "source": "go"
-  },
-  "disableDefaultFunctionCaching": true
-}

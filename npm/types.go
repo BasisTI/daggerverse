@@ -34,6 +34,7 @@ type PipelineStage struct {
 	// installsPackages marca o passo que baixa pacotes do registro e, por isso, recebe a
 	// credencial quando ela existe.
 	installsPackages bool
+	secretEnv        map[string]*dagger.Secret
 }
 
 // DockerBuildConfig stores the data needed to construct an image reference and authenticate pushes.

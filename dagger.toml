@@ -1,0 +1,21 @@
+[modules.dagger-go-sdk]
+source = "github.com/dagger/go-sdk"
+
+[sdks.go]
+module = "dagger-go-sdk"
+
+[sdks.go.scopes."orchestrator-utils"]
+is-module = true
+
+[sdks.go.scopes."maven"]
+is-module = true
+
+[sdks.go.scopes."npm"]
+is-module = true
+
+[sdks.go.scopes."uv"]
+is-module = true
+
+[sdks.go.scopes.orchestrator]
+clients = ["./maven", "./npm", "./orchestrator-utils", "./uv"]
+is-module = true

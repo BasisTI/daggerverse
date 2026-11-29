@@ -160,10 +160,10 @@ func publishMaven(rt config.ResolvedTarget, group string, nvdApiKey *dagger.Secr
 	) (string, error) {
 		// A credencial que publica a imagem autentica também o pull das imagens de teste.
 		m := dag.Maven(mavenOpts(rt, nvdApiKey, registryCredential{host: registry, user: registryUser, password: registryPassword}))
-		// O DockerBuildConfig do maven recebe a referência completa; a tag fica
-		// embutida nela (jib.to.image aceita ref com tag), de modo que a imagem
-		// devolvida por ImageURL é exatamente a que foi publicada.
-		dockerConfig := m.NewDockerBuildConfig(imageref.Ref(registry, group, rt.Image, version), "", registryUser, registryPassword)
+		// Fase 1 da publicação em duas fases: o Jib publica exclusivamente a tag :sha-<commit>
+		// (invisível para o ArgoCD Image Updater), mantendo a versão CalVer real nos labels OCI
+		// e no pom.xml. As tags CalVer são aplicadas em bloco paralelo na Fase 2 após todos os builds.
+		dockerConfig := m.NewDockerBuildConfig(imageref.Ref(registry, group, rt.Image, "sha-"+commitSha), "", registryUser, registryPassword)
 		result := m.FullBuild(mavenSource(source), mavenModule(rt, module), commitSha, version,
 			dagger.MavenFullBuildOpts{DockerConfig: dockerConfig})
 		image, err := result.ImageURL(ctx)
@@ -335,8 +335,9 @@ func publishNpm(rt config.ResolvedTarget, group string) pipeline.BuildStrategy[*
 		n := dag.Npm(source, npmOpts(rt, registryCredential{user: registryUser, password: registryPassword}))
 		dockerConfig := n.NewDockerBuildConfig(registry, group, rt.Image, registryUser, registryPassword)
 		result := n.FullBuild(dagger.NpmFullBuildOpts{
-			CommitSha:    commitSha,
+			CommitSHA:    commitSha,
 			Version:      version,
+			ImageTag:     "sha-" + commitSha,
 			DockerConfig: dockerConfig,
 		})
 		return result.ImageURL(ctx)
@@ -379,8 +380,9 @@ func publishUv(rt config.ResolvedTarget, group string) pipeline.BuildStrategy[*d
 		u := dag.Uv(source, uvOpts(rt))
 		dockerConfig := u.NewDockerBuildConfig(registry, group, rt.Image, registryUser, registryPassword)
 		result := u.FullBuild(dagger.UvFullBuildOpts{
-			CommitSha:    commitSha,
+			CommitSHA:    commitSha,
 			Version:      version,
+			ImageTag:     "sha-" + commitSha,
 			DockerConfig: dockerConfig,
 		})
 		return result.ImageURL(ctx)
@@ -420,7 +422,7 @@ func publishDockerfile(rt config.ResolvedTarget, group string) pipeline.BuildStr
 		module, commitSha, version, registry, registryUser string,
 		registryPassword *dagger.Secret,
 	) (string, error) {
-		ref := imageref.Ref(registry, group, rt.Image, version)
+		ref := imageref.Ref(registry, group, rt.Image, "sha-"+commitSha)
 
 		container := source.DockerBuild(dagger.DirectoryDockerBuildOpts{Dockerfile: rt.Dockerfile})
 		for _, label := range ociLabels(commitSha, version) {

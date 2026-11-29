@@ -475,10 +475,13 @@ func (o *Orchestrator) PublishAll(
 	// para a pipeline nova e a original trava em "running" para sempre.
 	// +optional
 	gitlabRef string,
-	// URL do repositório Git com credenciais para push das versões bumpadas.
+	// URL limpa do repositório Git (sem credenciais embutidas) para push das versões bumpadas.
 	// Se vazio, o bump de versão não é commitado.
 	// +optional
 	gitRemoteUrl string,
+	// Token de autenticação Git para fetch/push das versões bumpadas.
+	// +optional
+	gitToken *dagger.Secret,
 	// Branch Git para push das versões bumpadas.
 	// +optional
 	// +default="develop"
@@ -497,7 +500,7 @@ func (o *Orchestrator) PublishAll(
 		baseBranch: baseBranch, commitSha: commitSha, version: version,
 		registry: registry, registryUser: registryUser, registryPassword: registryPassword,
 		gitlabHost: gitlabHost, gitlabToken: gitlabToken, gitlabProjectId: gitlabProjectId, gitlabRef: gitlabRef,
-		gitRemoteUrl: gitRemoteUrl, gitBranch: gitBranch, nvdApiKey: nvdApiKey,
+		gitRemoteUrl: gitRemoteUrl, gitToken: gitToken, gitBranch: gitBranch, nvdApiKey: nvdApiKey,
 	})
 }
 
@@ -544,10 +547,13 @@ func (o *Orchestrator) PublishAllWithReports(
 	// Branch da pipeline que está reportando (ex: CI_COMMIT_REF_NAME).
 	// +optional
 	gitlabRef string,
-	// URL do repositório Git com credenciais para push das versões bumpadas.
+	// URL limpa do repositório Git (sem credenciais embutidas) para push das versões bumpadas.
 	// Se vazio, o bump de versão não é commitado.
 	// +optional
 	gitRemoteUrl string,
+	// Token de autenticação Git para fetch/push das versões bumpadas.
+	// +optional
+	gitToken *dagger.Secret,
 	// Branch Git para push das versões bumpadas.
 	// +optional
 	// +default="develop"
@@ -561,7 +567,7 @@ func (o *Orchestrator) PublishAllWithReports(
 		baseBranch: baseBranch, commitSha: commitSha, version: version,
 		registry: registry, registryUser: registryUser, registryPassword: registryPassword,
 		gitlabHost: gitlabHost, gitlabToken: gitlabToken, gitlabProjectId: gitlabProjectId, gitlabRef: gitlabRef,
-		gitRemoteUrl: gitRemoteUrl, gitBranch: gitBranch, nvdApiKey: nvdApiKey,
+		gitRemoteUrl: gitRemoteUrl, gitToken: gitToken, gitBranch: gitBranch, nvdApiKey: nvdApiKey,
 	})
 	if err != nil {
 		return nil, err
@@ -577,6 +583,7 @@ type publishArgs struct {
 	gitlabHost, gitlabProjectId, gitlabRef string
 	gitlabToken                            *dagger.Secret
 	gitRemoteUrl, gitBranch                string
+	gitToken                               *dagger.Secret
 	nvdApiKey                              *dagger.Secret
 }
 
@@ -616,6 +623,7 @@ func (o *Orchestrator) publishAll(ctx context.Context, collect *reportCollector,
 		commitMsg := fmt.Sprintf("Bump versão para %s", a.version)
 		if err := dag.OrchestratorUtils().BumpAndCommitVersions(
 			ctx, o.Source, result.VersionFiles, result.VersionFileTypes, a.version, commitMsg, a.gitBranch, a.gitRemoteUrl,
+			dagger.OrchestratorUtilsBumpAndCommitVersionsOpts{GitToken: a.gitToken},
 		); err != nil {
 			return "", fmt.Errorf("falha ao commitar as versões bumpadas: %w", err)
 		}
@@ -746,8 +754,8 @@ func daggerOps(gitlabClient *gitlabci.Client) pipeline.DaggerOps[*dagger.Directo
 			return dag.OrchestratorUtils().GetChangedProjects(ctx, source, baseBranch, pathsJson)
 		},
 		GetSubDirectory: getSubDirectory,
-		TagWithSha: func(ctx context.Context, published, commitSha string, registryUser string, registryPassword *dagger.Secret) error {
-			return dag.OrchestratorUtils().TagWithSha(ctx, published, commitSha, registryUser, registryPassword)
+		TagWithVersion: func(ctx context.Context, shaImages, version, registryUser string, registryPassword *dagger.Secret) (string, error) {
+			return dag.OrchestratorUtils().TagWithVersion(ctx, shaImages, version, registryUser, registryPassword)
 		},
 		GitLabClient: gitlabClient,
 	}

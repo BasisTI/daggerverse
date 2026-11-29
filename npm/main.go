@@ -142,7 +142,7 @@ func (n *Npm) Container() *dagger.Container {
 
 // GetAngularDistDir returns the Angular distribution directory produced by the build.
 func (n *Npm) GetAngularDistDir() *dagger.Directory {
-	return n.Container().Directory(fmt.Sprintf("%s/dist/browser", DefaultWorkdir))
+	return n.Container().Directory(fmt.Sprintf("%s/dist/browser", n.Workdir()))
 }
 
 // getProjectName reads the project name from package.json.
@@ -158,14 +158,18 @@ func (n *Npm) getProjectName(ctx context.Context) string {
 	return pkg.Name
 }
 
-// FullBuild executes a typical npm pipeline: install dependencies, run tests, build assets, optional Sonar analysis, and image metadata preparation.
+// FullBuild executes a typical npm pipeline: install dependencies, build production bundle, optional Sonar analysis, and optional image publish.
+// +cache="never"
 func (n *Npm) FullBuild(ctx context.Context,
 	// Git commit SHA for image labels
 	// +optional
 	commitSha string,
-	// Application version for image tag. When empty, falls back to package.json version.
+	// Application version for package.json and OCI labels (and image tag when imageTag is empty). When empty, falls back to package.json version.
 	// +optional
 	version string,
+	// Explicit tag used to publish the image (e.g. "sha-<commit>"). Defaults to version.
+	// +optional
+	imageTag string,
 	// +optional
 	sonarConfig *SonarConfig,
 	// +optional
@@ -193,18 +197,18 @@ func (n *Npm) FullBuild(ctx context.Context,
 	}
 
 	if sonarConfig != nil {
-		sonarOptions, err := n.buildSonarOptions(ctx, sonarConfig)
-		if err != nil {
-			return nil, err
+		sonarOptions := n.buildSonarOptions(sonarConfig)
+		sonarStage := PipelineStage{
+			DisplayName: "Run SonarQube Analysis",
+			Command:     []string{"sonar-scanner"},
+			Options:     sonarOptions,
+			Image:       sonarConfig.Image,
+			Owner:       "scanner-cli",
 		}
-		stages = append(stages,
-			PipelineStage{
-				DisplayName: "Run SonarQube Analysis",
-				Command:     []string{"sonar-scanner"},
-				Options:     sonarOptions,
-				Image:       sonarConfig.Image,
-				Owner:       "scanner-cli",
-			})
+		if sonarConfig.TokenSecret != nil {
+			sonarStage.secretEnv = map[string]*dagger.Secret{"SONAR_TOKEN": sonarConfig.TokenSecret}
+		}
+		stages = append(stages, sonarStage)
 	}
 	var gitlabClient *gitlabci.Client
 	if gitlabConfig != nil {
@@ -229,9 +233,13 @@ func (n *Npm) FullBuild(ctx context.Context,
 		if version == "" {
 			version = n.GetVersionOrDefault(ctx, "latest")
 		}
+		tag := imageTag
+		if tag == "" {
+			tag = version
+		}
 		container := n.runtimeImage(result, version, commitSha).
 			WithRegistryAuth(dockerConfig.Registry, dockerConfig.Username, dockerConfig.PasswordSecret)
-		publishedImage, err := container.Publish(ctx, dockerConfig.imageReference(version))
+		publishedImage, err := container.Publish(ctx, dockerConfig.imageReference(tag))
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +295,7 @@ func (n *Npm) executeStages(ctx context.Context, stages []PipelineStage, gitlabC
 		result.Stdout = append(result.Stdout, stageResult.Stdout)
 		result.Stderr = append(result.Stderr, stageResult.Stderr)
 		result.ExecutedStages = append(result.ExecutedStages, stage.DisplayName)
-		result.Artifacts = stageContainer.Directory(fmt.Sprintf("%s/%s", DefaultWorkdir, DefaultBuildDir))
+		result.Artifacts = stageResult.Artifacts
 	}
 	result.Container = stageContainer
 	return result, nil
@@ -322,10 +330,16 @@ func (n *Npm) executeStage(ctx context.Context, container *dagger.Container, sta
 	} else {
 		stageContainer = container
 	}
+	for k, v := range stage.secretEnv {
+		stageContainer = stageContainer.WithSecretVariable(k, v)
+	}
 	if stage.installsPackages && auth != nil {
 		stageContainer = auth.withExec(stageContainer, cmd)
 	} else {
 		stageContainer = stageContainer.WithExec(cmd)
+	}
+	for k := range stage.secretEnv {
+		stageContainer = stageContainer.WithoutSecretVariable(k)
 	}
 
 	stdout, err := stageContainer.Stdout(ctx)
@@ -522,28 +536,19 @@ func registryAuthKeys(registry string) ([]string, error) {
 }
 
 // buildSonarOptions converts the Sonar configuration into CLI arguments for the scanner.
-//
-// A montagem da lista fica em pipeline/sonarargs, compartilhada com os módulos
-// maven e uv; aqui ficam apenas as bordas específicas do módulo: config nil vira
-// (nil, nil) e o token é lido do Secret.
-func (n *Npm) buildSonarOptions(ctx context.Context, config *SonarConfig) ([]string, error) {
-	// TODO see: sonar.projectName and sonar.projectVersion
+// O token entra exclusivamente via variável secreta `SONAR_TOKEN` no container.
+func (n *Npm) buildSonarOptions(config *SonarConfig) []string {
 	if config == nil {
-		return nil, nil
-	}
-
-	token, err := config.TokenSecret.Plaintext(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get sonar token: %w", err)
+		return nil
 	}
 
 	return sonarargs.BuildOptions(
 		config.Host,
-		token,
+		"",
 		config.ProjectKey,
 		config.WaitForQualityGate,
 		config.ExtraOptions,
-	), nil
+	)
 }
 
 // withPackageJsonVersion reads package.json, replaces the version field and returns the updated source directory.

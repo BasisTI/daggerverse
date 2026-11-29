@@ -542,6 +542,29 @@ After publishing the images, `publish-all` writes the CalVer back to the file an
 
 In other words, the number you find in the repository is the trace of the last successful pipeline, not an entry someone has to maintain.
 
+== 4.0 breaking changes
+
+=== Dagger 1.0 (`v1.0.0-beta.30`)
+
+* All modules were migrated from `dagger.json` to `dagger-module.toml`, with a repository-wide `dagger.toml` workspace configuration and `dagger.lock`.
+* Generated Go SDK files (`dagger.gen.go` and `internal/`) are now committed to Git — Dagger 1.0 modules no longer run SDK codegen at runtime.
+* Requires Dagger CLI/engine `1.0` (`v1.0.0-beta.30` during the `4.0.0-beta.*` series). Projects running Dagger `0.21.x` must stay pinned on `3.23.1`.
+
+=== Two-phase publishing (`sha-` first, CalVer in parallel block)
+
+* `publish-all` and `publish-all-with-reports` now push only `:sha-<commit>` during the per-target build loop (while keeping the real CalVer in OCI labels and `pom.xml`/`package.json`).
+* Only after **every** changed target builds successfully are the CalVer tags applied in a single parallel `crane tag` batch via `OrchestratorUtils.TagWithVersion`. If a later target fails, zero CalVer tags are published, preventing partial ArgoCD Image Updater deployments.
+* `pipeline.DaggerOps.TagWithSha` was replaced by `TagWithVersion`.
+
+=== Git credentials separated from `git-remote-url`
+
+* `PublishAll`, `PublishAllWithReports` (`orchestrator`) and `BumpAndCommitVersions`, `CommitAndPush`, `TagAndPush` (`orchestrator-utils`) now take a clean `--git-remote-url` (without embedded credentials; URLs containing `user:pass@` are rejected) plus `--git-token` as a `*dagger.Secret` (injected via `GIT_ASKPASS`).
+
+=== Secrets and function caching
+
+* SonarQube tokens are injected exclusively via `SONAR_TOKEN` (`WithSecretVariable`) in `maven`, `npm`, and `uv` (no longer passed as `-Dsonar.token=...` in `WithExec`). Jib registry passwords are also injected via secret environment variable.
+* Side-effecting functions in `orchestrator-utils`, `npm`, and `uv` declare `// +cache="never"` and `CACHE_BUSTER` so re-runs never skip external operations.
+
 == 3.0 breaking changes
 
 === `maven` module

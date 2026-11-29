@@ -30,10 +30,12 @@ type StageBuildResult struct {
 
 // PipelineStage represents a single set of Maven goals executed within the pipeline.
 type PipelineStage struct {
-	DisplayName string
-	Command     []string
-	Goals       []string
-	Options     []string
+	DisplayName       string
+	Command           []string
+	Goals             []string
+	Options           []string
+	secretEnv         map[string]*dagger.Secret
+	jibPasswordSecret *dagger.Secret
 }
 
 // DockerBuildConfig contains the information required to execute the Jib Maven plugin and push images.
