@@ -7,11 +7,10 @@ import (
 	"strings"
 )
 
-const gitAskPassScript = `#!/bin/sh
-case "$1" in
-  *Username*) printf '%s\n' "${GIT_USERNAME:-oauth2}" ;;
-  *) printf '%s\n' "$GIT_TOKEN" ;;
-esac
+const gitCredentialHelperScript = `#!/bin/sh
+if [ "$1" = "get" ]; then
+  printf 'username=%s\npassword=%s\n' "${GIT_USERNAME:-oauth2}" "$GIT_TOKEN"
+fi
 `
 
 // validateCleanRemoteURL garante que remoteUrl não traz credenciais embutidas
@@ -32,17 +31,18 @@ func validateCleanRemoteURL(remoteUrl string) error {
 	return nil
 }
 
-// gitWithAuth configura GIT_ASKPASS com o token em variável secreta quando
-// gitToken é fornecido, sem nunca colocar o segredo nos argumentos do git.
+// gitWithAuth configura um credential.helper que devolve o token a partir da
+// variável secreta GIT_TOKEN quando gitToken é fornecido, sem nunca colocar o
+// segredo nos argumentos do git nem depender de TTY/DISPLAY (como GIT_ASKPASS).
 func gitWithAuth(git *dagger.Container, gitToken *dagger.Secret) *dagger.Container {
 	if gitToken == nil {
 		return git
 	}
 	return git.
-		WithNewFile("/usr/local/bin/git-askpass.sh", gitAskPassScript, dagger.ContainerWithNewFileOpts{Permissions: 0o700}).
+		WithNewFile("/usr/local/bin/git-credential-env.sh", gitCredentialHelperScript, dagger.ContainerWithNewFileOpts{Permissions: 0o755}).
 		WithSecretVariable("GIT_TOKEN", gitToken).
-		WithEnvVariable("GIT_ASKPASS", "/usr/local/bin/git-askpass.sh").
-		WithEnvVariable("GIT_TERMINAL_PROMPT", "0")
+		WithEnvVariable("GIT_TERMINAL_PROMPT", "0").
+		WithExec([]string{"git", "config", "--global", "credential.helper", "/usr/local/bin/git-credential-env.sh"})
 }
 
 // craneLogin executa `crane auth login` passando registry e usuário como
