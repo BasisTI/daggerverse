@@ -48,7 +48,7 @@ func (u *OrchestratorUtils) GetChangedProjects(
 		return nil, err
 	}
 
-	output, err := dag.Container().From("alpine/git").
+	output, err := dag.Container().From("alpine/git:v2.54.1").
 		WithWorkdir("/src").WithDirectory("/src", source).
 		WithExec([]string{"git", "config", "--global", "--add", "safe.directory", "/src"}).
 		WithExec([]string{"git", "diff", "--name-only", baseBranch + "...HEAD"}).
@@ -118,7 +118,7 @@ func (u *OrchestratorUtils) GetLastCommitSha(
 	args = append(args, "--")
 	args = append(args, paths...)
 
-	out, err := dag.Container().From("alpine/git").
+	out, err := dag.Container().From("alpine/git:v2.54.1").
 		WithWorkdir("/src").WithDirectory("/src", source).
 		WithExec([]string{"git", "config", "--global", "--add", "safe.directory", "/src"}).
 		WithExec(args).
@@ -444,7 +444,7 @@ func (u *OrchestratorUtils) CommitAndPush(
 		return err
 	}
 
-	git := dag.Container().From("alpine/git").
+	git := dag.Container().From("alpine/git:v2.54.1").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
 		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
 	git = gitWithAuth(git, gitToken).
@@ -504,7 +504,7 @@ func (u *OrchestratorUtils) TagAndPush(
 
 	// Verificação idempotente no remote. CACHE_BUSTER garante que runs futuras
 	// não reutilizem o resultado de um ls-remote antigo (Dagger cacheia execs).
-	checkGit := dag.Container().From("alpine/git").
+	checkGit := dag.Container().From("alpine/git:v2.54.1").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
 		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
 	checkOutput, err := gitWithAuth(checkGit, gitToken).
@@ -518,7 +518,7 @@ func (u *OrchestratorUtils) TagAndPush(
 		return nil
 	}
 
-	pushGit := dag.Container().From("alpine/git").
+	pushGit := dag.Container().From("alpine/git:v2.54.1").
 		WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
 		WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
 	_, err = gitWithAuth(pushGit, gitToken).
