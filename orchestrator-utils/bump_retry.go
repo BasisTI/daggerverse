@@ -266,7 +266,7 @@ type daggerBumpAttempt struct {
 // checkout do FETCH_HEAD sobre o repositório da pipeline.
 func newDaggerBumpFetcher(source *dagger.Directory, branch, remoteUrl string, gitToken *dagger.Secret) bumpFetcher {
 	return func(ctx context.Context) (bumpAttempt, error) {
-		git := dag.Container().From("alpine/git").
+		git := dag.Container().From("alpine/git:v2.54.1").
 			WithEnvVariable("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt").
 			WithEnvVariable("CACHE_BUSTER", time.Now().Format(time.RFC3339Nano))
 		git = gitWithAuth(git, gitToken).
