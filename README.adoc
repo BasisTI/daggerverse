@@ -751,7 +751,9 @@ customizations = ["chromium"]
 
 The `maven` module applies the layer right after `From(m.Image)` — before the `/root/.m2` cache mount, `NVD_API_KEY`, the `use-docker` service binding and `DOCKER_AUTH_CONFIG`. This keeps the layer reusable in BuildKit's cache across runs and ensures no secret is present during `apt-get` or `curl`.
 
-The layer installs the minimal shared libraries (`libasound2t64` or `libasound2` according to the base distribution), downloads a pinned stable `chrome-headless-shell-linux64.zip` from the official Chrome for Testing index into `/opt/chrome-headless-shell/chrome-headless-shell-linux64/`, and exports `CHROME_BIN=/opt/chrome-headless-shell/chrome-headless-shell-linux64/chrome-headless-shell`. Unknown customization names fail fast instead of being ignored.
+The layer installs the minimal shared libraries (`libasound2t64` or `libasound2` according to the base distribution), downloads a pinned stable `chrome-headless-shell-linux64.zip` from the official Chrome for Testing index, verifies its pinned SHA-256 checksum (`sha256sum -c`) before extracting into `/opt/chrome-headless-shell/chrome-headless-shell-linux64/`, and exports `CHROME_BIN=/opt/chrome-headless-shell/chrome-headless-shell-linux64/chrome-headless-shell`. Unknown customization names fail fast instead of being ignored.
+
+*Platform and base image constraints.* The layer targets `linux/amd64` only (`linux64`; `arm64` is not supported) and expects a Debian/Ubuntu-based image with `apt-get` running as `root` (such as `maven:3.9.11-eclipse-temurin-21` or `25`). Images without `apt-get` (such as Alpine variants) fail early with an explicit error message. `AnalyzeFromReports` skips customizations because no tests run during report-only Sonar analysis.
 
 === npm
 

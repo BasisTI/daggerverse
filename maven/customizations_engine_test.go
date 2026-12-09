@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"dagger/maven/internal/dagger"
 )
 
 // TestEngineChromiumCustomization prova no engine do Dagger que a customização "chromium"
@@ -55,5 +58,29 @@ func TestEngineChromiumCustomization(t *testing.T) {
 	}
 	if !strings.Contains(domOut, `<pre id="resultado">ok-chromium</pre>`) {
 		t.Errorf("DOM retornado não contém o elemento esperado:\n%s", domOut)
+	}
+}
+
+// TestEngineChromiumCustomizationSemAptGet prova no engine que uma imagem sem apt-get (ex.: Alpine)
+// falha cedo com mensagem explícita em português, sem despejar erro opaco de comando ausente.
+func TestEngineChromiumCustomizationSemAptGet(t *testing.T) {
+	engineTest(t)
+	ctx := context.Background()
+
+	m := &Maven{
+		Image:          "alpine:3.21",
+		Customizations: []string{"chromium"},
+	}
+
+	_, err := m.NewBaseContainer().Sync(ctx)
+	if err == nil {
+		t.Fatal("esperava erro ao aplicar chromium em imagem sem apt-get, obteve nil")
+	}
+	var execErr *dagger.ExecError
+	if !errors.As(err, &execErr) {
+		t.Fatalf("esperava *dagger.ExecError, obteve %T: %v", err, err)
+	}
+	if !strings.Contains(execErr.Stderr, "exige uma imagem base Debian/Ubuntu com apt-get") {
+		t.Errorf("stderr = %q, esperava mensagem clara sobre apt-get", execErr.Stderr)
 	}
 }
