@@ -59,6 +59,8 @@ type Maven struct {
 	// DockerAuthConfig is the DOCKER_AUTH_CONFIG the Testcontainers of the build authenticate their
 	// pulls with: the registry credential, for the registry host only. Nil without a credential.
 	DockerAuthConfig *dagger.Secret
+	// Customizations lista customizações aplicadas ao contêiner base do Maven. Valores válidos: "chromium".
+	Customizations []string
 }
 
 // DefaultSonarPluginVersion is the sonar-maven-plugin release the analysis runs with.
@@ -140,7 +142,13 @@ func New(
 	//
 	// Optional: without it, or without useDocker, nothing changes.
 	// +optional
-	registryPassword *dagger.Secret) (*Maven, error) {
+	registryPassword *dagger.Secret,
+	// Build container customizations. Valid values: "chromium".
+	// +optional
+	customizations []string) (*Maven, error) {
+	if err := validateCustomizations(customizations); err != nil {
+		return nil, err
+	}
 	m := &Maven{
 		Image:               buildImage,
 		UseMvnw:             useMvnw,
@@ -152,6 +160,7 @@ func New(
 		UseDocker:           useDocker,
 		SonarPluginVersion:  sonarPluginVersion,
 		NvdApiKey:           nvdApiKey,
+		Customizations:      customizations,
 	}
 	if m.SonarPluginVersion == "" {
 		m.SonarPluginVersion = DefaultSonarPluginVersion
@@ -166,9 +175,20 @@ func New(
 	return m, nil
 }
 
-// NewBaseContainer initializes the base container with caches and the optional Docker daemon.
+// NewBaseContainer initializes the base container with customizations, caches and the optional Docker daemon.
 func (m *Maven) NewBaseContainer() *dagger.Container {
-	container := dag.Container().From(m.Image).WithWorkdir(BaseWorkdir)
+	container := dag.Container().From(m.Image)
+	applied := make(map[string]bool, len(m.Customizations))
+	for _, name := range m.Customizations {
+		if applied[name] {
+			continue
+		}
+		if fn, ok := buildCustomizations[name]; ok {
+			container = container.With(fn)
+			applied[name] = true
+		}
+	}
+	container = container.WithWorkdir(BaseWorkdir)
 	if m.UseCache {
 		container = container.WithMountedCache("/root/.m2", dag.CacheVolume(DefaultMavenCacheName))
 	}

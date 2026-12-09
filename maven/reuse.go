@@ -171,11 +171,9 @@ func (m *Maven) AnalyzeFromReports(ctx context.Context,
 	// +optional
 	modulePath string,
 ) (*ModuleBuildResult, error) {
-	// Nenhum teste roda aqui: o daemon do Testcontainers custaria um dind sem ninguém para usá-lo.
-	// Usamos uma cópia rasa para não mutar o receiver nem herdar um baseContainer com dind já montado.
-	noDocker := *m
-	noDocker.UseDocker = false
-	noDocker.baseContainer = nil
+	// Nenhum teste roda aqui: desligamos o dind e as customizações de teste (ex.: Chromium) numa
+	// cópia rasa para não mutar o receiver nem herdar um baseContainer já montado.
+	noDocker := m.forReportAnalysis()
 
 	moduleDir := module
 	rootMounted := noDocker.ReactorMode
@@ -202,4 +200,15 @@ func (m *Maven) AnalyzeFromReports(ctx context.Context,
 	stages = append(stages, sonarStage)
 
 	return noDocker.executeStages(ctx, source, module, moduleDir, rootMounted, reports, stages, nil, "")
+}
+
+// forReportAnalysis devolve uma cópia rasa do receiver sem dependências exclusivas de teste
+// (daemon Docker do Testcontainers e customizações de contêiner como Chromium) nem baseContainer
+// já inicializado, para não mutar o receiver nem pagar camadas/serviços que a análise não usa.
+func (m *Maven) forReportAnalysis() Maven {
+	clone := *m
+	clone.UseDocker = false
+	clone.Customizations = nil
+	clone.baseContainer = nil
+	return clone
 }

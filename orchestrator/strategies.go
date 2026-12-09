@@ -139,6 +139,7 @@ func mavenOpts(rt config.ResolvedTarget, nvdApiKey *dagger.Secret, registry regi
 		ExtraOptions:       rt.ExtraOptions,
 		SonarPluginVersion: rt.SonarPluginVersion,
 		NvdAPIKey:          nvdApiKey,
+		Customizations:     rt.Customizations,
 	}
 }
 

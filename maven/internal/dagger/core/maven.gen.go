@@ -136,6 +136,16 @@ func (r *Maven) Container() *Container {
 	}
 }
 
+// Customizations lista customizações aplicadas ao contêiner base do Maven. Valores válidos: "chromium".
+func (r *Maven) Customizations(ctx context.Context) ([]string, error) {
+	q := r.query.Select("customizations")
+
+	var response []string
+
+	q = q.Bind(&response)
+	return response, q.Execute(ctx)
+}
+
 // DockerAuthConfig is the DOCKER_AUTH_CONFIG the Testcontainers of the build authenticate their
 // pulls with: the registry credential, for the registry host only. Nil without a credential.
 func (r *Maven) DockerAuthConfig() *Secret {
@@ -318,7 +328,7 @@ func (r *Maven) Image(ctx context.Context) (string, error) {
 	return response, q.Execute(ctx)
 }
 
-// NewBaseContainer initializes the base container with caches and the optional Docker daemon.
+// NewBaseContainer initializes the base container with customizations, caches and the optional Docker daemon.
 func (r *Maven) NewBaseContainer() *Container {
 	q := r.query.Select("newBaseContainer")
 
@@ -1298,6 +1308,8 @@ type MavenOpts struct {
 	//
 	// Optional: without it, or without useDocker, nothing changes.
 	RegistryPassword *Secret
+	// Build container customizations. Valid values: "chromium".
+	Customizations []string
 }
 
 func (r *Query) Maven(opts ...MavenOpts) *Maven { // maven (../../../../:0:0)
@@ -1354,6 +1366,10 @@ func (r *Query) Maven(opts ...MavenOpts) *Maven { // maven (../../../../:0:0)
 		// `registryPassword` optional argument
 		if !querybuilder.IsZeroValue(opts[i].RegistryPassword) {
 			q = q.Arg("registryPassword", opts[i].RegistryPassword)
+		}
+		// `customizations` optional argument
+		if !querybuilder.IsZeroValue(opts[i].Customizations) {
+			q = q.Arg("customizations", opts[i].Customizations)
 		}
 	}
 

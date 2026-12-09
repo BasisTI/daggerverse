@@ -858,6 +858,9 @@ func renderTypeFields(sb *strings.Builder, rt config.ResolvedTarget, kind config
 		if len(rt.ExtraOptions) > 0 {
 			fmt.Fprintf(sb, "    extra-opts:   %s\n", strings.Join(rt.ExtraOptions, " "))
 		}
+		if len(rt.Customizations) > 0 {
+			fmt.Fprintf(sb, "    customiz.:    %s\n", strings.Join(rt.Customizations, ", "))
+		}
 	case config.TypeNpm:
 		fmt.Fprintf(sb, "    build-image:  %s\n", orDash(rt.NpmBuildImage))
 		fmt.Fprintf(sb, "    run-image:    %s\n", orDash(rt.NpmRunImage))

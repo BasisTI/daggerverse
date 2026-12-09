@@ -81,7 +81,7 @@ const junitDepOnly = `<dependency><groupId>junit</groupId><artifactId>junit</art
 func authMaven(t *testing.T, registryHost, user string, password *dagger.Secret) *Maven {
 	t.Helper()
 	return mustNew(New(context.Background(), mavenFixtureImage, false, true, false, []string{"--batch-mode"}, false, false, true, "", nil,
-		registryHost, user, password))
+		registryHost, user, password, nil))
 }
 
 func fakePassword() *dagger.Secret { return dag.SetSecret("tg356-password", tcRegistryPassword) }
@@ -117,7 +117,7 @@ func TestRegistryAuthEngineSemCredencial(t *testing.T) {
 func TestRegistryAuthEngineSemUseDocker(t *testing.T) {
 	registryAuthEngineTest(t)
 	m := mustNew(New(context.Background(), mavenFixtureImage, false, true, false, nil, false, false, false, "", nil,
-		tcRegistryHost, tcRegistryUser, fakePassword()))
+		tcRegistryHost, tcRegistryUser, fakePassword(), nil))
 	if m.DockerAuthConfig != nil {
 		t.Fatal("sem use-docker, a credencial não devia virar DOCKER_AUTH_CONFIG")
 	}
@@ -127,10 +127,10 @@ func TestRegistryAuthEngineSemUseDocker(t *testing.T) {
 func TestRegistryAuthEngineEntradaIncompleta(t *testing.T) {
 	registryAuthEngineTest(t)
 	ctx := context.Background()
-	if _, err := New(ctx, mavenFixtureImage, false, true, true, nil, false, false, true, "", nil, tcRegistryHost, "", fakePassword()); err == nil {
+	if _, err := New(ctx, mavenFixtureImage, false, true, true, nil, false, false, true, "", nil, tcRegistryHost, "", fakePassword(), nil); err == nil {
 		t.Error("senha sem usuário devia falhar")
 	}
-	if _, err := New(ctx, mavenFixtureImage, false, true, true, nil, false, false, true, "", nil, "", tcRegistryUser, fakePassword()); err == nil {
+	if _, err := New(ctx, mavenFixtureImage, false, true, true, nil, false, false, true, "", nil, "", tcRegistryUser, fakePassword(), nil); err == nil {
 		t.Error("senha sem host devia falhar")
 	}
 }

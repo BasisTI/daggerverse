@@ -129,13 +129,23 @@ func (r *Maven) AnalyzeFromReports(source *Directory, module string, reports *Di
 }
 
 // Container ensures a base container exists and returns it for further customization.
-func (r *Maven) Container() *Container { // maven (../../../../maven/maven.go:188:1)
+func (r *Maven) Container() *Container { // maven (../../../../maven/maven.go:208:1)
 	q := r.query.Select("container")
 
 	return &Container{
 		query:     q,
 		refetchID: r.refetchID,
 	}
+}
+
+// Customizations lista customizações aplicadas ao contêiner base do Maven. Valores válidos: "chromium".
+func (r *Maven) Customizations(ctx context.Context) ([]string, error) { // maven (../../../../maven/maven.go:63:2)
+	q := r.query.Select("customizations")
+
+	var response []string
+
+	q = q.Bind(&response)
+	return response, q.Execute(ctx)
 }
 
 // DockerAuthConfig is the DOCKER_AUTH_CONFIG the Testcontainers of the build authenticate their
@@ -226,7 +236,7 @@ func (r *Maven) FullBuild(source *Directory, module string, commitSha string, ve
 // In reactor mode the directory is the reactor root, so the POM read here is the parent that
 // declares the version for the whole build; a <version>${revision}</version> there is resolved
 // against the <revision> property, which is where CI-friendly reactors keep the actual number.
-func (r *Maven) GetVersion(ctx context.Context, moduleDir *Directory) (string, error) { // maven (../../../../maven/maven.go:223:1)
+func (r *Maven) GetVersion(ctx context.Context, moduleDir *Directory) (string, error) { // maven (../../../../maven/maven.go:243:1)
 	assertNotNil("moduleDir", moduleDir)
 	if r.getVersion != nil {
 		return *r.getVersion, nil
@@ -241,7 +251,7 @@ func (r *Maven) GetVersion(ctx context.Context, moduleDir *Directory) (string, e
 }
 
 // GetVersionOrDefault returns the module version or the provided default when it cannot be resolved.
-func (r *Maven) GetVersionOrDefault(ctx context.Context, moduleDir *Directory, defaultVersion string) (string, error) { // maven (../../../../maven/maven.go:248:1)
+func (r *Maven) GetVersionOrDefault(ctx context.Context, moduleDir *Directory, defaultVersion string) (string, error) { // maven (../../../../maven/maven.go:268:1)
 	assertNotNil("moduleDir", moduleDir)
 	if r.getVersionOrDefault != nil {
 		return *r.getVersionOrDefault, nil
@@ -324,8 +334,8 @@ func (r *Maven) Image(ctx context.Context) (string, error) { // maven (../../../
 	return response, q.Execute(ctx)
 }
 
-// NewBaseContainer initializes the base container with caches and the optional Docker daemon.
-func (r *Maven) NewBaseContainer() *Container { // maven (../../../../maven/maven.go:170:1)
+// NewBaseContainer initializes the base container with customizations, caches and the optional Docker daemon.
+func (r *Maven) NewBaseContainer() *Container { // maven (../../../../maven/maven.go:179:1)
 	q := r.query.Select("newBaseContainer")
 
 	return &Container{
@@ -1317,42 +1327,42 @@ type MavenOpts struct {
 	//
 	//
 	// Default: "maven:3.9.11-eclipse-temurin-21"
-	BuildImage string // maven (../../../../maven/maven.go:85:2)
+	BuildImage string // maven (../../../../maven/maven.go:87:2)
 	//
 	// Use Maven Wrapper
 	//
-	UseMvnw bool // maven (../../../../maven/maven.go:88:2)
+	UseMvnw bool // maven (../../../../maven/maven.go:90:2)
 	//
 	// Use Cache for Maven repository (true recommended)
 	//
 	//
 	// Default: true
-	UseCache bool // maven (../../../../maven/maven.go:91:2)
+	UseCache bool // maven (../../../../maven/maven.go:93:2)
 	//
 	// Use default maven parameters for CI builds
 	//
 	//
 	// Default: true
-	UseDefaultCiOptions bool // maven (../../../../maven/maven.go:94:2)
+	UseDefaultCiOptions bool // maven (../../../../maven/maven.go:96:2)
 	//
 	// Extra maven options, for example properties: "-Dmyprop=1"
 	//
-	ExtraOptions []string // maven (../../../../maven/maven.go:97:2)
+	ExtraOptions []string // maven (../../../../maven/maven.go:99:2)
 	//
 	// Build the target module from the reactor root, with -pl and -am, instead of mounting the
 	// module alone. Required by multi-module projects whose modules depend on sibling modules, and
 	// by parents that version themselves through a revision property.
 	//
-	ReactorMode bool // maven (../../../../maven/maven.go:102:2)
+	ReactorMode bool // maven (../../../../maven/maven.go:104:2)
 
 	// Default: true
-	UseJib bool // maven (../../../../maven/maven.go:104:2)
+	UseJib bool // maven (../../../../maven/maven.go:106:2)
 	//
 	// Bind a Docker daemon to the build. Required by test suites that use Testcontainers: the
 	// Maven image ships no daemon, and without one they fail with "Could not find a valid Docker
 	// environment". Off by default because it costs a dind container per build.
 	//
-	UseDocker bool // maven (../../../../maven/maven.go:109:2)
+	UseDocker bool // maven (../../../../maven/maven.go:111:2)
 	//
 	// Version of sonar-maven-plugin to run the analysis with. Pinned so a SonarSource release
 	// cannot break the pipelines without a commit, and so the scanner stays compatible with the
@@ -1360,7 +1370,7 @@ type MavenOpts struct {
 	//
 	//
 	// Default: "5.7.0.6970"
-	SonarPluginVersion string // maven (../../../../maven/maven.go:114:2)
+	SonarPluginVersion string // maven (../../../../maven/maven.go:116:2)
 	//
 	// API key for the NVD API, exported to the build container as NVD_API_KEY.
 	//
@@ -1371,16 +1381,16 @@ type MavenOpts struct {
 	// Passed as a Secret, not a string: Dagger keeps it out of the operation graph and out of
 	// the logs, and WithSecretVariable never bakes it into a layer.
 	//
-	NvdAPIKey *Secret // maven (../../../../maven/maven.go:124:2)
+	NvdAPIKey *Secret // maven (../../../../maven/maven.go:126:2)
 	//
 	// Host of the registry the registry credential belongs to (e.g. basis-registry.basis.com.br).
 	// Testcontainers authenticates its image pulls on this host and on no other.
 	//
-	RegistryHost string // maven (../../../../maven/maven.go:128:2)
+	RegistryHost string // maven (../../../../maven/maven.go:130:2)
 	//
 	// User of the registry credential. See registryPassword.
 	//
-	RegistryUser string // maven (../../../../maven/maven.go:131:2)
+	RegistryUser string // maven (../../../../maven/maven.go:133:2)
 	//
 	// Password of the registry credential.
 	//
@@ -1393,11 +1403,15 @@ type MavenOpts struct {
 	//
 	// Optional: without it, or without useDocker, nothing changes.
 	//
-	RegistryPassword *Secret // maven (../../../../maven/maven.go:143:2)
+	RegistryPassword *Secret // maven (../../../../maven/maven.go:145:2)
+	//
+	// Build container customizations. Valid values: "chromium".
+	//
+	Customizations []string // maven (../../../../maven/maven.go:148:2)
 }
 
 // New constructs a Maven helper ready to execute builds with the provided base options.
-func (r *Query) Maven(opts ...MavenOpts) *Maven { // maven (../../../../maven/maven.go:79:1)
+func (r *Query) Maven(opts ...MavenOpts) *Maven { // maven (../../../../maven/maven.go:81:1)
 	q := r.query.Select("maven")
 	for i := len(opts) - 1; i >= 0; i-- {
 		// `buildImage` optional argument
@@ -1451,6 +1465,10 @@ func (r *Query) Maven(opts ...MavenOpts) *Maven { // maven (../../../../maven/ma
 		// `registryPassword` optional argument
 		if !querybuilder.IsZeroValue(opts[i].RegistryPassword) {
 			q = q.Arg("registryPassword", opts[i].RegistryPassword)
+		}
+		// `customizations` optional argument
+		if !querybuilder.IsZeroValue(opts[i].Customizations) {
+			q = q.Arg("customizations", opts[i].Customizations)
 		}
 	}
 
