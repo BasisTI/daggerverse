@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 )
 
@@ -29,6 +30,27 @@ var validVersionTypes = map[string]bool{
 	"plain": true,
 }
 
+// validCustomizations define as customizações aceitas por tipo efetivo de
+// build/quality (ver EffectiveQualityType).
+var validCustomizations = map[TargetType]map[string]bool{
+	TypeMaven: {
+		"chromium": true,
+	},
+	TypeUv: {
+		"dbt": true,
+		"dlt": true,
+	},
+}
+
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func isStructuredVersionFile(filename string) bool {
 	switch path.Base(filename) {
 	case VersionFileMaven, VersionFileNpm, VersionFileUv:
@@ -52,6 +74,7 @@ func isStructuredVersionFile(filename string) bool {
 //   - version-type, quando presente, precisa ser "plain" e exige version-file explícito;
 //   - pom.xml, package.json e pyproject.toml inferem o formato e rejeitam version-type;
 //   - outros nomes de version-file exigem version-type = "plain";
+//   - customizations só é suportado em tipos efetivos maven ("chromium") e uv ("dbt", "dlt");
 //   - os nomes de imagem efetivos devem ser únicos entre os targets.
 func (c *Config) Validate() error {
 	var errs []string
@@ -160,6 +183,25 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Sprintf(
 					"target %q: version-file %q exige version-type = \"plain\"",
 					name, versionFile))
+			}
+		}
+
+		if len(t.Customizations) > 0 {
+			effType := c.EffectiveQualityType(name)
+			allowed, supported := validCustomizations[effType]
+			if !supported {
+				errs = append(errs, fmt.Sprintf(
+					"target %q: customizations não é suportado para o tipo %q (suportado em maven e uv)",
+					name, effType))
+			} else {
+				validList := strings.Join(sortedKeys(allowed), ", ")
+				for _, cust := range t.Customizations {
+					if !allowed[cust] {
+						errs = append(errs, fmt.Sprintf(
+							"target %q: customization %q inválida para o tipo %q (válidas: %s)",
+							name, cust, effType, validList))
+					}
+				}
 			}
 		}
 

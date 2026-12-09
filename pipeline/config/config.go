@@ -157,7 +157,8 @@ type Target struct {
 	UvRunImage string `toml:"uv-run-image"`
 	// RunSubdir é o subdiretório de execução dentro do build (ex: "src").
 	RunSubdir string `toml:"run-subdir"`
-	// Customizations são customizações de build do módulo uv (ex: "dbt", "dlt").
+	// Customizations são customizações de build/container suportadas pelo módulo
+	// do target: "chromium" para maven; "dbt" e "dlt" para uv.
 	Customizations []string `toml:"customizations"`
 
 	// --- dockerfile ---
@@ -194,11 +195,12 @@ type ResolvedTarget struct {
 	Module             string
 	ExtraOptions       []string
 
-	// UvBuildImage/UvRunImage/RunSubdir/Customizations só são significativos
-	// para Type/QualityType == TypeUv.
-	UvBuildImage   string
-	UvRunImage     string
-	RunSubdir      string
+	// UvBuildImage/UvRunImage/RunSubdir só são significativos para Type/QualityType == TypeUv.
+	UvBuildImage string
+	UvRunImage   string
+	RunSubdir    string
+	// Customizations é significativo para Type/QualityType == TypeMaven ("chromium")
+	// ou TypeUv ("dbt", "dlt").
 	Customizations []string
 
 	// NpmBuildImage/NpmRunImage só são significativos para Type/QualityType == TypeNpm.
