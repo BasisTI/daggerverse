@@ -692,6 +692,92 @@ type = "maven"
 `,
 			wantErr: "parse pipeline config",
 		},
+		{
+			name: "customization desconhecida em maven",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "maven"
+customizations = ["firefox"]
+`,
+			wantErr: `customization "firefox" inválida para o tipo "maven"`,
+		},
+		{
+			name: "customization de uv em maven",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "maven"
+customizations = ["dbt"]
+`,
+			wantErr: `customization "dbt" inválida para o tipo "maven"`,
+		},
+		{
+			name: "customization de maven em uv",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "uv"
+customizations = ["chromium"]
+`,
+			wantErr: `customization "chromium" inválida para o tipo "uv"`,
+		},
+		{
+			name: "customizations em npm sem suporte",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "npm"
+customizations = ["chromium"]
+`,
+			wantErr: `customizations não é suportado para o tipo "npm"`,
+		},
+		{
+			name: "customizations em dockerfile sem quality-type",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "dockerfile"
+customizations = ["chromium"]
+`,
+			wantErr: `customizations não é suportado para o tipo "dockerfile"`,
+		},
+		{
+			name: "customizations em dockerfile com quality-type incompatível",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "dockerfile"
+sonar = true
+quality-type = "maven"
+customizations = ["dlt"]
+`,
+			wantErr: `customization "dlt" inválida para o tipo "maven"`,
+		},
+		{
+			name: "customizations em custom sem suporte",
+			toml: `
+schema-version = 1
+[project]
+group = "x"
+[targets.a]
+type = "custom"
+customizations = ["chromium"]
+`,
+			wantErr: `customizations não é suportado para o tipo "custom"`,
+		},
 	}
 
 	for _, tc := range tests {
@@ -888,5 +974,52 @@ type = "dockerfile"
 	// alfabética dos targets — é a fonte do seeding dos projetos no servidor.
 	if got, want := cfg.SonarProjectKeys(), []string{"contavinculada", "contavinculada-frontend"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("SonarProjectKeys = %v, quer %v", got, want)
+	}
+}
+
+func TestCustomizationsValid(t *testing.T) {
+	cfg, err := Load([]byte(`
+schema-version = 1
+[project]
+group = "liven"
+[targets.painel]
+type = "maven"
+sonar = true
+customizations = ["chromium"]
+[targets.etl]
+type = "uv"
+customizations = ["dbt", "dlt"]
+[targets.painel-docker]
+type = "dockerfile"
+sonar = true
+quality-type = "maven"
+customizations = ["chromium"]
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	painel, err := cfg.Resolve("painel")
+	if err != nil {
+		t.Fatalf("Resolve(painel): %v", err)
+	}
+	if !reflect.DeepEqual(painel.Customizations, []string{"chromium"}) {
+		t.Errorf("painel.Customizations = %v, quer [chromium]", painel.Customizations)
+	}
+
+	etl, err := cfg.Resolve("etl")
+	if err != nil {
+		t.Fatalf("Resolve(etl): %v", err)
+	}
+	if !reflect.DeepEqual(etl.Customizations, []string{"dbt", "dlt"}) {
+		t.Errorf("etl.Customizations = %v, quer [dbt dlt]", etl.Customizations)
+	}
+
+	docker, err := cfg.Resolve("painel-docker")
+	if err != nil {
+		t.Fatalf("Resolve(painel-docker): %v", err)
+	}
+	if !reflect.DeepEqual(docker.Customizations, []string{"chromium"}) {
+		t.Errorf("painel-docker.Customizations = %v, quer [chromium]", docker.Customizations)
 	}
 }
