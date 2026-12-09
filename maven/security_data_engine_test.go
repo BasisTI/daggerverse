@@ -28,7 +28,7 @@ const securityDataFixturePom = `<project xmlns="http://maven.apache.org/POM/4.0.
 func scanFixtureExit(t *testing.T, data *dagger.Directory) int {
 	t.Helper()
 	ctx := context.Background()
-	m := mustNew(New(ctx, mavenFixtureImage, false, false, true, nil, false, false, false, "", nil, "", "", nil))
+	m := mustNew(New(ctx, mavenFixtureImage, false, false, true, nil, false, false, false, "", nil, "", "", nil, nil))
 	src := dag.Directory().WithNewFile("pom.xml", securityDataFixturePom)
 	res, err := m.SecurityScan(ctx, src, "cold", "", data)
 	if err != nil {

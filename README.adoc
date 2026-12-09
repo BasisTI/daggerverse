@@ -371,6 +371,7 @@ Two validation rules keep the field honest:
 | `reactor` | bool | Multi-module build: mounts the root and builds with `-pl <module> -am`. See <<reactor>>.
 | `module` | string | Path of the module inside the reactor. *Required when `reactor = true`.*
 | `extra-options` | list of string | Extra options passed to `mvn`.
+| `customizations` | list of string | Maven base container customizations: `"chromium"`.
 |===
 
 === `type = "uv"` fields
@@ -734,6 +735,23 @@ With `use-docker`, the module binds a `docker:29-dind` of its own to the build. 
 *Limits.* The variable is visible to every `mvn` run of the build, not only to the test phase, so a project test that dumps its environment would print `DOCKER_AUTH_CONFIG` (Dagger masks the secret value in the logs, but not the base64 a test might derive). The dind is private to the build and discarded with it. Testcontainers older than 1.21 cannot talk to Docker 29 at all (`Could not find a valid Docker environment`), independently of this credential; a project that fails with that message needs a newer Testcontainers.
 
 The engine test (`TG356_ENGINE_TESTS=1`, see the header of `maven/registry_auth_engine_test.go`) runs a real build with `use-docker` whose JUnit test asks Testcontainers' own `RegistryAuthLocator` which credential it would use for the image of each host. It must find the fictitious credential for the registry host (given as `https://REGISTRO.../`, to cover the normalisation) and nothing for Docker Hub, `quay.io` and the look-alikes; without a credential it must find nothing and `DOCKER_AUTH_CONFIG` must be unset. Afterwards it searches the module tree, the stage output and the declared environment of the container for the password and its base64. It does not pull an image from an authenticated registry: that needs the dind to reach, and trust, a registry with login, which the module does not expose.
+
+[[maven-chromium]]
+==== Headless Chromium (`customizations = ["chromium"]`)
+
+A Maven target whose integration tests need a headless browser enables `customizations = ["chromium"]` in `ci/pipeline.toml`:
+
+[source,toml]
+----
+[targets.painel]
+type = "maven"
+sonar = true
+customizations = ["chromium"]
+----
+
+The `maven` module applies the layer right after `From(m.Image)` — before the `/root/.m2` cache mount, `NVD_API_KEY`, the `use-docker` service binding and `DOCKER_AUTH_CONFIG`. This keeps the layer reusable in BuildKit's cache across runs and ensures no secret is present during `apt-get` or `curl`.
+
+The layer installs the minimal shared libraries (`libasound2t64` or `libasound2` according to the base distribution), downloads a pinned stable `chrome-headless-shell-linux64.zip` from the official Chrome for Testing index into `/opt/chrome-headless-shell/chrome-headless-shell-linux64/`, and exports `CHROME_BIN=/opt/chrome-headless-shell/chrome-headless-shell-linux64/chrome-headless-shell`. Unknown customization names fail fast instead of being ignored.
 
 === npm
 

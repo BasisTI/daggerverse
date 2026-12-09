@@ -72,6 +72,7 @@ func (r Maven) MarshalJSON() ([]byte, error) {
 		SonarPluginVersion  string
 		NvdApiKey           *dagger.Secret
 		DockerAuthConfig    *dagger.Secret
+		Customizations      []string
 	}
 	concrete.Image = r.Image
 	concrete.UseMvnw = r.UseMvnw
@@ -84,6 +85,7 @@ func (r Maven) MarshalJSON() ([]byte, error) {
 	concrete.SonarPluginVersion = r.SonarPluginVersion
 	concrete.NvdApiKey = r.NvdApiKey
 	concrete.DockerAuthConfig = r.DockerAuthConfig
+	concrete.Customizations = r.Customizations
 	return json.Marshal(&concrete)
 }
 
@@ -100,6 +102,7 @@ func (r *Maven) UnmarshalJSON(bs []byte) error {
 		SonarPluginVersion  string
 		NvdApiKey           *dagger.Secret
 		DockerAuthConfig    *dagger.Secret
+		Customizations      []string
 	}
 	err := json.Unmarshal(bs, &concrete)
 	if err != nil {
@@ -116,6 +119,7 @@ func (r *Maven) UnmarshalJSON(bs []byte) error {
 	r.SonarPluginVersion = concrete.SonarPluginVersion
 	r.NvdApiKey = concrete.NvdApiKey
 	r.DockerAuthConfig = concrete.DockerAuthConfig
+	r.Customizations = concrete.Customizations
 	return nil
 }
 
@@ -835,7 +839,14 @@ func invoke(ctx context.Context, parentJSON []byte, parentName string, fnName st
 					panic(fmt.Errorf("%s: %w", "failed to unmarshal input arg registryPassword", err))
 				}
 			}
-			return New(ctx, buildImage, useMvnw, useCache, useDefaultCiOptions, extraOptions, reactorMode, useJib, useDocker, sonarPluginVersion, nvdApiKey, registryHost, registryUser, registryPassword)
+			var customizations []string
+			if inputArgs["customizations"] != nil {
+				err = json.Unmarshal([]byte(inputArgs["customizations"]), &customizations)
+				if err != nil {
+					panic(fmt.Errorf("%s: %w", "failed to unmarshal input arg customizations", err))
+				}
+			}
+			return New(ctx, buildImage, useMvnw, useCache, useDefaultCiOptions, extraOptions, reactorMode, useJib, useDocker, sonarPluginVersion, nvdApiKey, registryHost, registryUser, registryPassword, customizations)
 		default:
 			return nil, fmt.Errorf("unknown function %s", fnName)
 		}
@@ -870,7 +881,7 @@ func invoke(ctx context.Context, parentJSON []byte, parentName string, fnName st
 						dag.Function("Container",
 							dag.TypeDef().WithObject("Container")).
 							WithDescription("Container ensures a base container exists and returns it for further customization.").
-							WithSourceMap(dag.SourceMap("maven.go", 188, 1))).
+							WithSourceMap(dag.SourceMap("maven.go", 208, 1))).
 					WithFunction(
 						dag.Function("FullBuild",
 							dag.TypeDef().WithObject("ModuleBuildResult")).
@@ -888,20 +899,20 @@ func invoke(ctx context.Context, parentJSON []byte, parentName string, fnName st
 						dag.Function("GetVersion",
 							dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)).
 							WithDescription("GetVersion reads pom.xml from the given directory and returns the project version.\n\nIn reactor mode the directory is the reactor root, so the POM read here is the parent that\ndeclares the version for the whole build; a <version>${revision}</version> there is resolved\nagainst the <revision> property, which is where CI-friendly reactors keep the actual number.").
-							WithSourceMap(dag.SourceMap("maven.go", 223, 1)).
-							WithArg("moduleDir", dag.TypeDef().WithObject("Directory"), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 223, 49)})).
+							WithSourceMap(dag.SourceMap("maven.go", 243, 1)).
+							WithArg("moduleDir", dag.TypeDef().WithObject("Directory"), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 243, 49)})).
 					WithFunction(
 						dag.Function("GetVersionOrDefault",
 							dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)).
 							WithDescription("GetVersionOrDefault returns the module version or the provided default when it cannot be resolved.").
-							WithSourceMap(dag.SourceMap("maven.go", 248, 1)).
-							WithArg("moduleDir", dag.TypeDef().WithObject("Directory"), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 248, 58)}).
-							WithArg("defaultVersion", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 248, 87)})).
+							WithSourceMap(dag.SourceMap("maven.go", 268, 1)).
+							WithArg("moduleDir", dag.TypeDef().WithObject("Directory"), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 268, 58)}).
+							WithArg("defaultVersion", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 268, 87)})).
 					WithFunction(
 						dag.Function("NewBaseContainer",
 							dag.TypeDef().WithObject("Container")).
-							WithDescription("NewBaseContainer initializes the base container with caches and the optional Docker daemon.").
-							WithSourceMap(dag.SourceMap("maven.go", 170, 1))).
+							WithDescription("NewBaseContainer initializes the base container with customizations, caches and the optional Docker daemon.").
+							WithSourceMap(dag.SourceMap("maven.go", 179, 1))).
 					WithFunction(
 						dag.Function("NewDockerBuildConfig",
 							dag.TypeDef().WithObject("DockerBuildConfig")).
@@ -959,24 +970,26 @@ func invoke(ctx context.Context, parentJSON []byte, parentName string, fnName st
 					WithField("SonarPluginVersion", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.TypeDefWithFieldOpts{Description: "Version of sonar-maven-plugin used for the analysis", SourceMap: dag.SourceMap("maven.go", 56, 2)}).
 					WithField("NvdApiKey", dag.TypeDef().WithObject("Secret"), dagger.TypeDefWithFieldOpts{Description: "API key exported to the build as NVD_API_KEY, for OWASP Dependency-Check", SourceMap: dag.SourceMap("maven.go", 58, 2)}).
 					WithField("DockerAuthConfig", dag.TypeDef().WithObject("Secret"), dagger.TypeDefWithFieldOpts{Description: "DockerAuthConfig is the DOCKER_AUTH_CONFIG the Testcontainers of the build authenticate their\npulls with: the registry credential, for the registry host only. Nil without a credential.", SourceMap: dag.SourceMap("maven.go", 61, 2)}).
+					WithField("Customizations", dag.TypeDef().WithListOf(dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)), dagger.TypeDefWithFieldOpts{Description: "Customizations lista customizações aplicadas ao contêiner base do Maven. Valores válidos: \"chromium\".", SourceMap: dag.SourceMap("maven.go", 63, 2)}).
 					WithConstructor(
 						dag.Function("New",
 							dag.TypeDef().WithObject("Maven")).
 							WithDescription("New constructs a Maven helper ready to execute builds with the provided base options.").
-							WithSourceMap(dag.SourceMap("maven.go", 79, 1)).
-							WithArg("buildImage", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{Description: "image for executing Builds. The default is deliberately not the -alpine variant: alpine is\nmusl-based and the node binary frontend-maven-plugin downloads is glibc-linked, so frontend\nbuilds die on it.", SourceMap: dag.SourceMap("maven.go", 85, 2), DefaultValue: dagger.JSON("\"maven:3.9.11-eclipse-temurin-21\"")}).
-							WithArg("useMvnw", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use Maven Wrapper", SourceMap: dag.SourceMap("maven.go", 88, 2), DefaultValue: dagger.JSON("false")}).
-							WithArg("useCache", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use Cache for Maven repository (true recommended)", SourceMap: dag.SourceMap("maven.go", 91, 2), DefaultValue: dagger.JSON("true")}).
-							WithArg("useDefaultCiOptions", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use default maven parameters for CI builds", SourceMap: dag.SourceMap("maven.go", 94, 2), DefaultValue: dagger.JSON("true")}).
-							WithArg("extraOptions", dag.TypeDef().WithListOf(dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)).WithOptional(true), dagger.FunctionWithArgOpts{Description: "Extra maven options, for example properties: \"-Dmyprop=1\"", SourceMap: dag.SourceMap("maven.go", 97, 2)}).
-							WithArg("reactorMode", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Build the target module from the reactor root, with -pl and -am, instead of mounting the\nmodule alone. Required by multi-module projects whose modules depend on sibling modules, and\nby parents that version themselves through a revision property.", SourceMap: dag.SourceMap("maven.go", 102, 2), DefaultValue: dagger.JSON("false")}).
-							WithArg("useJib", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 104, 2), DefaultValue: dagger.JSON("true")}).
-							WithArg("useDocker", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Bind a Docker daemon to the build. Required by test suites that use Testcontainers: the\nMaven image ships no daemon, and without one they fail with \"Could not find a valid Docker\nenvironment\". Off by default because it costs a dind container per build.", SourceMap: dag.SourceMap("maven.go", 109, 2), DefaultValue: dagger.JSON("false")}).
-							WithArg("sonarPluginVersion", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{Description: "Version of sonar-maven-plugin to run the analysis with. Pinned so a SonarSource release\ncannot break the pipelines without a commit, and so the scanner stays compatible with the\nserver the org actually runs.", SourceMap: dag.SourceMap("maven.go", 114, 2), DefaultValue: dagger.JSON("\"5.7.0.6970\"")}).
-							WithArg("nvdApiKey", dag.TypeDef().WithObject("Secret").WithOptional(true), dagger.FunctionWithArgOpts{Description: "API key for the NVD API, exported to the build container as NVD_API_KEY.\n\nIt exists because dependency-check-maven 13+ refuses to query the NVD without a key and\naborts the goal, which fails the whole `mvn verify`. The build container is hermetic: a\nvariable set on the CI job does not reach it, so the key has to be handed in explicitly.\n\nPassed as a Secret, not a string: Dagger keeps it out of the operation graph and out of\nthe logs, and WithSecretVariable never bakes it into a layer.", SourceMap: dag.SourceMap("maven.go", 124, 2)}).
-							WithArg("registryHost", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind).WithOptional(true), dagger.FunctionWithArgOpts{Description: "Host of the registry the registry credential belongs to (e.g. basis-registry.basis.com.br).\nTestcontainers authenticates its image pulls on this host and on no other.", SourceMap: dag.SourceMap("maven.go", 128, 2)}).
-							WithArg("registryUser", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind).WithOptional(true), dagger.FunctionWithArgOpts{Description: "User of the registry credential. See registryPassword.", SourceMap: dag.SourceMap("maven.go", 131, 2)}).
-							WithArg("registryPassword", dag.TypeDef().WithObject("Secret").WithOptional(true), dagger.FunctionWithArgOpts{Description: "Password of the registry credential.\n\nWith useDocker, the Testcontainers of the build pull test images from the private registry\nwith it: the daemon the module binds is a fresh dind with no login, and a `docker login` on\nthe runner does not reach it, so such a pull fails with \"no basic auth credentials\". The\ncredential is handed over as DOCKER_AUTH_CONFIG, limited to registryHost, in a secret\nvariable of the build container -- never in clear text in the environment, the logs or the\nimage.\n\nOptional: without it, or without useDocker, nothing changes.", SourceMap: dag.SourceMap("maven.go", 143, 2)}))).
+							WithSourceMap(dag.SourceMap("maven.go", 81, 1)).
+							WithArg("buildImage", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{Description: "image for executing Builds. The default is deliberately not the -alpine variant: alpine is\nmusl-based and the node binary frontend-maven-plugin downloads is glibc-linked, so frontend\nbuilds die on it.", SourceMap: dag.SourceMap("maven.go", 87, 2), DefaultValue: dagger.JSON("\"maven:3.9.11-eclipse-temurin-21\"")}).
+							WithArg("useMvnw", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use Maven Wrapper", SourceMap: dag.SourceMap("maven.go", 90, 2), DefaultValue: dagger.JSON("false")}).
+							WithArg("useCache", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use Cache for Maven repository (true recommended)", SourceMap: dag.SourceMap("maven.go", 93, 2), DefaultValue: dagger.JSON("true")}).
+							WithArg("useDefaultCiOptions", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Use default maven parameters for CI builds", SourceMap: dag.SourceMap("maven.go", 96, 2), DefaultValue: dagger.JSON("true")}).
+							WithArg("extraOptions", dag.TypeDef().WithListOf(dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)).WithOptional(true), dagger.FunctionWithArgOpts{Description: "Extra maven options, for example properties: \"-Dmyprop=1\"", SourceMap: dag.SourceMap("maven.go", 99, 2)}).
+							WithArg("reactorMode", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Build the target module from the reactor root, with -pl and -am, instead of mounting the\nmodule alone. Required by multi-module projects whose modules depend on sibling modules, and\nby parents that version themselves through a revision property.", SourceMap: dag.SourceMap("maven.go", 104, 2), DefaultValue: dagger.JSON("false")}).
+							WithArg("useJib", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{SourceMap: dag.SourceMap("maven.go", 106, 2), DefaultValue: dagger.JSON("true")}).
+							WithArg("useDocker", dag.TypeDef().WithKind(dagger.TypeDefKindBooleanKind), dagger.FunctionWithArgOpts{Description: "Bind a Docker daemon to the build. Required by test suites that use Testcontainers: the\nMaven image ships no daemon, and without one they fail with \"Could not find a valid Docker\nenvironment\". Off by default because it costs a dind container per build.", SourceMap: dag.SourceMap("maven.go", 111, 2), DefaultValue: dagger.JSON("false")}).
+							WithArg("sonarPluginVersion", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind), dagger.FunctionWithArgOpts{Description: "Version of sonar-maven-plugin to run the analysis with. Pinned so a SonarSource release\ncannot break the pipelines without a commit, and so the scanner stays compatible with the\nserver the org actually runs.", SourceMap: dag.SourceMap("maven.go", 116, 2), DefaultValue: dagger.JSON("\"5.7.0.6970\"")}).
+							WithArg("nvdApiKey", dag.TypeDef().WithObject("Secret").WithOptional(true), dagger.FunctionWithArgOpts{Description: "API key for the NVD API, exported to the build container as NVD_API_KEY.\n\nIt exists because dependency-check-maven 13+ refuses to query the NVD without a key and\naborts the goal, which fails the whole `mvn verify`. The build container is hermetic: a\nvariable set on the CI job does not reach it, so the key has to be handed in explicitly.\n\nPassed as a Secret, not a string: Dagger keeps it out of the operation graph and out of\nthe logs, and WithSecretVariable never bakes it into a layer.", SourceMap: dag.SourceMap("maven.go", 126, 2)}).
+							WithArg("registryHost", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind).WithOptional(true), dagger.FunctionWithArgOpts{Description: "Host of the registry the registry credential belongs to (e.g. basis-registry.basis.com.br).\nTestcontainers authenticates its image pulls on this host and on no other.", SourceMap: dag.SourceMap("maven.go", 130, 2)}).
+							WithArg("registryUser", dag.TypeDef().WithKind(dagger.TypeDefKindStringKind).WithOptional(true), dagger.FunctionWithArgOpts{Description: "User of the registry credential. See registryPassword.", SourceMap: dag.SourceMap("maven.go", 133, 2)}).
+							WithArg("registryPassword", dag.TypeDef().WithObject("Secret").WithOptional(true), dagger.FunctionWithArgOpts{Description: "Password of the registry credential.\n\nWith useDocker, the Testcontainers of the build pull test images from the private registry\nwith it: the daemon the module binds is a fresh dind with no login, and a `docker login` on\nthe runner does not reach it, so such a pull fails with \"no basic auth credentials\". The\ncredential is handed over as DOCKER_AUTH_CONFIG, limited to registryHost, in a secret\nvariable of the build container -- never in clear text in the environment, the logs or the\nimage.\n\nOptional: without it, or without useDocker, nothing changes.", SourceMap: dag.SourceMap("maven.go", 145, 2)}).
+							WithArg("customizations", dag.TypeDef().WithListOf(dag.TypeDef().WithKind(dagger.TypeDefKindStringKind)).WithOptional(true), dagger.FunctionWithArgOpts{Description: "Build container customizations. Valid values: \"chromium\".", SourceMap: dag.SourceMap("maven.go", 148, 2)}))).
 			WithObject(
 				dag.TypeDef().WithObject("ModuleBuildResult", dagger.TypeDefWithObjectOpts{Description: "ModuleBuildResult represents the aggregated outcome of a Maven module build.", SourceMap: dag.SourceMap("models.go", 10, 6)}).
 					WithField("Artifacts", dag.TypeDef().WithObject("Directory"), dagger.TypeDefWithFieldOpts{SourceMap: dag.SourceMap("models.go", 11, 2)}).
