@@ -4,7 +4,7 @@ go 1.26.4
 
 require (
 	github.com/BasisTI/daggerverse/gitlabci v0.6.1
-	github.com/BasisTI/daggerverse/pipeline v0.14.0
+	github.com/BasisTI/daggerverse/pipeline v0.15.0
 	github.com/Khan/genqlient v0.8.1
 	github.com/dagger/otel-go v1.47.1-0.20261124213443-e79f0e10530f
 	github.com/dagger/querybuilder v0.0.0-20260402040506-574a5e81cb59

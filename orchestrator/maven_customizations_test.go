@@ -32,3 +32,60 @@ func TestRenderTypeFieldsMavenCustomizations(t *testing.T) {
 		t.Errorf("renderTypeFields(maven) não imprimiu customiz.: chromium:\n%s", out)
 	}
 }
+
+func TestInvalidCustomizationsFailValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{
+			name: "firefox em maven",
+			toml: `
+schema-version = 1
+[project]
+group = "liven"
+[targets.painel]
+type = "maven"
+customizations = ["firefox"]
+`,
+			wantErr: `customization "firefox" inválida para o tipo "maven"`,
+		},
+		{
+			name: "chromium em npm",
+			toml: `
+schema-version = 1
+[project]
+group = "liven"
+[targets.frontend]
+type = "npm"
+customizations = ["chromium"]
+`,
+			wantErr: `customizations não é suportado para o tipo "npm"`,
+		},
+		{
+			name: "chromium em uv",
+			toml: `
+schema-version = 1
+[project]
+group = "liven"
+[targets.etl]
+type = "uv"
+customizations = ["chromium"]
+`,
+			wantErr: `customization "chromium" inválida para o tipo "uv"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.Load([]byte(tc.toml))
+			if err == nil {
+				t.Fatalf("esperava erro contendo %q, obteve nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("erro = %q, esperava conter %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
